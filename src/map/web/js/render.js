@@ -194,6 +194,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     drawOrigin(S);
     if (skin === "survey") drawVignette(S, perf, reduced, "over");
     if (def.grid && view.layers.grid && view.layers.labels !== false) drawSectorLabels(S);
+    if (!def.image) drawNoArtCaption(S, x0, x1, y0);
   }
 
   // Ruled lines across the whole table, anchored on the chart centre.
@@ -218,11 +219,19 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     for (let i = 1; i <= 12; i += 1) {
       ctx.beginPath(); ctx.ellipse(cx, cy, (R * i) / 12, (R * i * 0.86) / 12, 0.4, 0, TAU); ctx.stroke();
     }
-    ctx.font = `600 13px ${S.font}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.restore();
+  }
+
+  // The caption goes on last, above the markers, at the top of the chart.
+  function drawNoArtCaption(S, x0, x1, y0) {
+    ctx.save();
+    ctx.font = `700 13px ${S.font}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     const text = "No map data yet";
-    const tw = ctx.measureText(text).width + 18;
-    ctx.fillStyle = S.chipBg; ctx.globalAlpha = 0.92; ctx.fillRect(cx - tw / 2, cy - 12, tw, 24);
-    ctx.globalAlpha = 1; ctx.fillStyle = S.chipInk; ctx.fillText(text, cx, cy);
+    const tw = ctx.measureText(text).width + 20;
+    const cx = (x0 + x1) / 2; const top = Math.max(y0, cam.inset.t) + 10;
+    ctx.fillStyle = S.chipBg; ctx.globalAlpha = 0.96; ctx.fillRect(cx - tw / 2, top, tw, 26);
+    ctx.globalAlpha = 1; ctx.strokeStyle = S.chipEdge; ctx.lineWidth = 1; ctx.strokeRect(cx - tw / 2 + 0.5, top + 0.5, tw - 1, 25);
+    ctx.fillStyle = S.chipInk; ctx.fillText(text, cx, top + 13.5);
     ctx.restore();
   }
 
