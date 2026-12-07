@@ -1,5 +1,5 @@
 [Unit]
-Description=Mentat live map (Arrakis Survey)
+Description=Mentat live map (Kynes)
 After=network-online.target
 Wants=network-online.target
 

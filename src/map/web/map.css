@@ -1,4 +1,4 @@
-/* Arrakis Survey -- two instruments over one table.
+/* Kynes, the Planetologist's Table -- two instruments over one table.
    .skin-survey : a cartographer's chart (parchment, ink, brass)
    .skin-thumper: a seismic radar (dark glass, phosphor)               */
 
@@ -35,6 +35,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .bar { position: fixed; z-index: 5; top: 0; left: 0; right: 0; height: var(--bar-h); display: flex; align-items: center; gap: 14px; padding: 0 14px;
   background: linear-gradient(var(--card), var(--card-2)); border-bottom: 1px solid var(--line); box-shadow: var(--shadow); backdrop-filter: blur(6px); }
 .brand { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+.brand-sub { font-size: 11px; font-weight: 400; letter-spacing: .14em; opacity: .7; padding-left: 9px; border-left: 1px solid currentColor; }
 .sigil { width: 20px; height: 20px; border: 2px solid var(--accent); border-radius: 50%; position: relative; display: inline-block; }
 .sigil::after { content: ""; position: absolute; inset: 4px; border: 2px solid var(--accent); border-radius: 50%; border-left-color: transparent; transform: rotate(35deg); }
 .home { color: var(--ink-2); text-decoration: none; white-space: nowrap; }

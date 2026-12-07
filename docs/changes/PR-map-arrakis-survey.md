@@ -1,4 +1,4 @@
-# Arrakis Survey: the public live map
+# Kynes, the Planetologist's Table: the public live map
 
 ## Summary
 

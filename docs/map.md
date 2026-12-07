@@ -1,4 +1,4 @@
-# Arrakis Survey: the live map
+# Kynes, the Planetologist's Table: the live map
 
 A public, read-only map of Dune: Awakening. It shows what the game servers are doing right now (worms, storms, the Coriolis storm, NPCs, and, with the optional feed, spice fields about to erupt and fallen ships) over the fixed places the Console already knows (Imperial Testing Stations, caves, ore, spice fields, sietches, trainers, and the rest).
 
