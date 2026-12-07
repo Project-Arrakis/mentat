@@ -1,0 +1,644 @@
+// render.js -- draws the table. Canvas 2D, one pass per frame.
+//
+// Two instruments share every datum and differ in how they show it:
+//   survey   a cartographer's chart: parchment, ink, a neatline, brass accents
+//   thumper  a seismic radar: dark glass, phosphor, range rings, a sweep that
+//            makes live things ping as it passes
+//
+// Motion (sand streaming through a storm, ripples from worms, eruptions) is
+// drawn from real positions; under prefers-reduced-motion it becomes static.
+
+import { CATEGORIES, iconFor, matchesQuery } from "./names.js";
+import { SECTOR_GRID } from "./place.js";
+
+export const SKINS = {
+  survey: {
+    base: "#cdb685", ink: "#3a2a14", faint: "rgba(58,42,20,.34)", accent: "#a85d14", label: "#2c1f0e", labelHalo: "rgba(236,220,180,.9)",
+    wash: "rgba(96,60,22,.26)", stormA: "rgba(196,140,70,.46)", stormB: "rgba(196,140,70,0)", sand: "rgba(120,78,30,.75)", worm: "#7d2410", ripple: "rgba(125,36,16,"
+  },
+  thumper: {
+    base: "#03100c", ink: "#7dffd0", faint: "rgba(80,255,190,.22)", accent: "#37ffa8", label: "#c9ffee", labelHalo: "rgba(2,14,10,.9)",
+    wash: "rgba(40,255,170,.38)", stormA: "rgba(255,196,90,.30)", stormB: "rgba(255,196,90,0)", sand: "rgba(255,214,140,.8)", worm: "#ff6a3d", ripple: "rgba(255,106,61,"
+  }
+};
+
+const TAU = Math.PI * 2;
+const hash = (n) => { let x = Math.imul(n | 0, 0x9e3779b1) ^ 0x85ebca6b; x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d); return ((x ^ (x >>> 12)) >>> 0) / 4294967296; };
+
+export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
+  const ctx = canvas.getContext("2d", { alpha: false });
+  const imgs = new Map(); // url -> HTMLImageElement
+  const tinted = new Map(); // `${key}|${skin}` -> canvas
+  const bgCache = new Map(); // `${map}|${skin}` -> canvas
+  const eruptions = [];
+  let drawn = [];
+  let grain = null;
+  let scan = null;
+  let dpr = 1;
+  let selectedSince = 0;
+  let lastSelected = null;
+
+  function image(url) {
+    let img = imgs.get(url);
+    if (!img) {
+      img = new Image();
+      img.decoding = "async";
+      img.onload = () => { bgCache.clear(); onNeedFrame?.(); };
+      img.src = url;
+      imgs.set(url, img);
+    }
+    return img.complete && img.naturalWidth ? img : null;
+  }
+
+  function icon(key, skin) {
+    const file = store.s.config?.icons?.[key];
+    if (!file) return null;
+    const cacheKey = `${key}|${skin}`;
+    let t = tinted.get(cacheKey);
+    if (t) return t;
+    const img = image(`/assets/${file}`);
+    if (!img) return null;
+    t = document.createElement("canvas");
+    const side = 64;
+    t.width = side; t.height = side;
+    const c = t.getContext("2d");
+    const ratio = Math.min(side / img.naturalWidth, side / img.naturalHeight);
+    const w = img.naturalWidth * ratio; const h = img.naturalHeight * ratio;
+    c.drawImage(img, (side - w) / 2, (side - h) / 2, w, h);
+    c.globalCompositeOperation = "source-atop";
+    c.fillStyle = SKINS[skin].wash;
+    c.fillRect(0, 0, side, side);
+    tinted.set(cacheKey, t);
+    return t;
+  }
+
+  function noise(size, alpha, tone) {
+    const c = document.createElement("canvas");
+    c.width = size; c.height = size;
+    const g = c.getContext("2d");
+    const data = g.createImageData(size, size);
+    for (let i = 0; i < data.data.length; i += 4) {
+      const v = 128 + (Math.random() - 0.5) * 120;
+      data.data[i] = v * tone[0]; data.data[i + 1] = v * tone[1]; data.data[i + 2] = v * tone[2]; data.data[i + 3] = alpha;
+    }
+    g.putImageData(data, 0, 0);
+    return c;
+  }
+
+  // The picture, treated for the skin once and kept.
+  function background(skin) {
+    const def = store.s.mapDef;
+    if (!def?.image) return null;
+    const key = `${def.key}|${skin}`;
+    if (bgCache.has(key)) return bgCache.get(key);
+    const img = image(def.image);
+    if (!img) return null;
+    const c = document.createElement("canvas");
+    const k = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight));
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    const g = c.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(img, 0, 0, c.width, c.height);
+    if (skin === "survey") {
+      g.globalCompositeOperation = "saturation"; g.fillStyle = "hsl(36,22%,52%)"; g.fillRect(0, 0, c.width, c.height);
+      g.globalCompositeOperation = "multiply"; g.fillStyle = "#e3c88d"; g.fillRect(0, 0, c.width, c.height);
+    } else {
+      g.globalCompositeOperation = "saturation"; g.fillStyle = "hsl(0,0%,50%)"; g.fillRect(0, 0, c.width, c.height);
+      g.globalCompositeOperation = "multiply"; g.fillStyle = "#0e3b2c"; g.fillRect(0, 0, c.width, c.height);
+      g.globalCompositeOperation = "lighten"; g.fillStyle = "#031a12"; g.fillRect(0, 0, c.width, c.height);
+    }
+    bgCache.set(key, c);
+    return c;
+  }
+
+  function resize(w, h, ratio) {
+    dpr = ratio;
+    canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+    canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    cam.resize(w, h);
+  }
+
+  // ---- visibility / spotlight -----------------------------------------------------
+  function visible(item) {
+    const L = view.layers;
+    if (L.cats[item.cat] === false) return false;
+    const sub = L.subs[item.cat];
+    if (sub && item.sub && sub[item.sub] === false) return false;
+    return true;
+  }
+  function lit(item) {
+    if (view.focus && !view.focus.has(item.cat)) return false;
+    if (view.tokens.length && !matchesQuery(item, view.tokens)) return false;
+    return true;
+  }
+  const spotlightOn = () => Boolean(view.focus) || view.tokens.length > 0;
+
+  function stormsNow(list) {
+    return list.filter((d) => d.item.cat === "storm" || d.item.cat === "coriolis");
+  }
+
+  // ---- the frame ----------------------------------------------------------------------
+  function draw(perf, wall) {
+    const skin = view.skin;
+    const S = SKINS[skin];
+    const reduced = view.reduced;
+    const { w, h } = cam;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = S.base; ctx.fillRect(0, 0, w, h);
+    const def = store.s.mapDef;
+    if (!def) return;
+    const b = def.bounds;
+    const [x0, y0] = cam.toScreen(b.minX, b.minY);
+    const [x1, y1] = cam.toScreen(b.maxX, b.maxY);
+
+    // The picture.
+    const bg = background(skin);
+    ctx.imageSmoothingQuality = "high";
+    if (bg) ctx.drawImage(bg, x0, y0, x1 - x0, y1 - y0);
+    else { ctx.fillStyle = skin === "survey" ? "#bfa570" : "#06241b"; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); }
+    if (view.layers.iceShelf && def.overlays?.iceShelf) {
+      const ice = image(def.overlays.iceShelf);
+      if (ice) { ctx.globalAlpha = 0.9; ctx.drawImage(ice, x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1; }
+    }
+
+    // Frame of the chart.
+    ctx.lineWidth = 1; ctx.strokeStyle = S.ink;
+    ctx.strokeRect(x0 - 0.5, y0 - 0.5, x1 - x0, y1 - y0);
+    if (skin === "survey") { ctx.lineWidth = 3; ctx.strokeRect(x0 - 7, y0 - 7, x1 - x0 + 14, y1 - y0 + 14); }
+
+    if (skin === "thumper") drawRadarRings(S, perf, reduced);
+    if (def.grid && view.layers.grid) drawSectorGrid(S);
+
+    const objects = store.drawable(wall);
+    const storms = stormsNow(objects);
+    drawStorms(storms, S, perf, reduced);
+    if (view.layers.trails) drawTrails(objects, S, wall);
+
+    drawn = [];
+    drawStatic(S, perf, storms, reduced);
+    drawLive(objects, S, perf, wall, storms, reduced);
+    drawMine(S);
+    drawEruptions(S, perf, reduced);
+    drawSelection(S, perf, objects, wall, reduced);
+    drawOrigin(S);
+    drawVignette(S, perf, reduced);
+  }
+
+  function drawRadarRings(S, perf, reduced) {
+    const { w, h } = cam;
+    const cx = w / 2; const cy = h / 2;
+    ctx.save();
+    ctx.strokeStyle = S.faint; ctx.fillStyle = S.faint; ctx.lineWidth = 1; ctx.font = "10px ui-monospace, monospace";
+    const diag = Math.hypot(w, h) / 2;
+    for (const m of [250, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000]) {
+      const r = m * 100 * cam.zoom;
+      if (r < 36 || r > diag) continue;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.stroke();
+      ctx.fillText(m >= 1000 ? `${m / 1000} km` : `${m} m`, cx + 4, cy - r - 3);
+    }
+    if (!reduced) {
+      const a = ((perf / 7000) % 1) * TAU;
+      if (ctx.createConicGradient) {
+        const g = ctx.createConicGradient(a - 0.9, cx, cy);
+        g.addColorStop(0, "rgba(55,255,168,0)"); g.addColorStop(0.14, "rgba(55,255,168,.16)"); g.addColorStop(0.1425, "rgba(55,255,168,0)"); g.addColorStop(1, "rgba(55,255,168,0)");
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, diag, 0, TAU); ctx.fill();
+      }
+      ctx.strokeStyle = "rgba(55,255,168,.5)";
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(a) * diag, cy + Math.sin(a) * diag); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawSectorGrid(S) {
+    const { x0, yTop, cellX, cellY, divisions } = SECTOR_GRID;
+    const yBottom = yTop - divisions * cellY;
+    ctx.save();
+    ctx.strokeStyle = S.faint; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= divisions; i += 1) {
+      const [sx] = cam.toScreen(x0 + i * cellX, 0);
+      const [, sy] = cam.toScreen(0, yBottom + i * cellY);
+      const [ax, ay] = cam.toScreen(x0, yBottom + i * cellY);
+      const [bx] = cam.toScreen(x0 + divisions * cellX, 0);
+      const [, ty] = cam.toScreen(0, yBottom);
+      const [, by] = cam.toScreen(0, yTop);
+      ctx.moveTo(sx, ty); ctx.lineTo(sx, by);
+      ctx.moveTo(ax, ay); ctx.lineTo(bx, sy);
+    }
+    ctx.stroke();
+    const cellPx = cellX * cam.zoom;
+    ctx.fillStyle = S.faint; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = `${Math.max(11, Math.min(54, cellPx * 0.28))}px Georgia, serif`;
+    if (cellPx > 34) {
+      for (let r = 0; r < divisions; r += 1) {
+        for (let c = 0; c < divisions; c += 1) {
+          const [sx, sy] = cam.toScreen(x0 + (c + 0.5) * cellX, yTop - (r + 0.5) * cellY);
+          if (sx < -80 || sy < -80 || sx > cam.w + 80 || sy > cam.h + 80) continue;
+          ctx.fillText(`${String.fromCharCode(65 + r)}${c + 1}`, sx, sy);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  function storm_heading(id, wall) {
+    const pts = store.trail(id, store.s.scrub === null ? null : wall);
+    if (pts.length < 2) return 0;
+    const a = pts[Math.max(0, pts.length - 6)]; const z = pts[pts.length - 1];
+    return Math.hypot(z[0] - a[0], z[1] - a[1]) < 50 ? 0 : Math.atan2(z[1] - a[1], z[0] - a[0]);
+  }
+
+  function drawStorms(storms, S, perf, reduced) {
+    if (!view.layers.cats.storm && !view.layers.cats.coriolis) return;
+    const R = (store.s.config?.stormRadiusUu || 60000) * cam.zoom;
+    for (const d of storms) {
+      if (view.layers.cats[d.item.cat] === false) continue;
+      const [sx, sy] = cam.toScreen(d.x, d.y);
+      if (sx < -R || sy < -R || sx > cam.w + R || sy > cam.h + R) continue;
+      const g = ctx.createRadialGradient(sx, sy, R * 0.1, sx, sy, R);
+      g.addColorStop(0, S.stormA); g.addColorStop(0.7, S.stormA.replace(/[\d.]+\)$/, ".18)")); g.addColorStop(1, S.stormB);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, R, 0, TAU); ctx.fill();
+      const heading = storm_heading(d.item.id, 0);
+      const n = reduced ? 0 : Math.min(160, Math.floor(R / 3));
+      ctx.strokeStyle = S.sand; ctx.lineWidth = 1;
+      const cos = Math.cos(heading); const sin = Math.sin(heading);
+      for (let i = 0; i < n; i += 1) {
+        const speed = 0.00005 + hash(i * 3 + 1) * 0.00007;
+        const p = (perf * speed + hash(i)) % 1;
+        const along = (p * 2 - 1) * R;
+        const across = (hash(i * 7 + 2) * 2 - 1) * R;
+        if (along * along + across * across > R * R) continue;
+        const px = sx + along * cos - across * sin; const py = sy + along * sin + across * cos;
+        const len = 6 + hash(i + 9) * 16;
+        ctx.globalAlpha = Math.sin(p * Math.PI) * 0.7;
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + cos * len, py + sin * len); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawTrails(objects, S, wall) {
+    const until = store.s.scrub === null ? null : wall;
+    ctx.save();
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    for (const d of objects) {
+      const keep = d.item.cat === "worm" || d.item.cat === "storm" || store.s.followTrails.has(d.item.id);
+      if (!keep || view.layers.cats[d.item.cat] === false) continue;
+      const pts = store.trail(d.item.id, until);
+      if (pts.length < 2) continue;
+      const parts = 4;
+      const per = Math.ceil(pts.length / parts);
+      for (let q = 0; q < parts; q += 1) {
+        ctx.beginPath();
+        for (let i = q * per; i <= Math.min(pts.length - 1, (q + 1) * per); i += 1) {
+          const [sx, sy] = cam.toScreen(pts[i][0], pts[i][1]);
+          if (i === q * per) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        }
+        ctx.strokeStyle = d.item.cat === "storm" ? S.sand : S.worm;
+        ctx.globalAlpha = 0.12 + 0.2 * (q + 1);
+        ctx.lineWidth = d.item.cat === "worm" ? 2.2 : 1.4;
+        ctx.setLineDash(d.item.cat === "worm" ? [] : [4, 5]);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  function labelFor(item) { return item.title; }
+
+  function drawStatic(S, perf, storms, reduced) {
+    const z = cam.zoom / cam.fitZoom;
+    const avail = new Set(Object.keys(store.s.config?.icons || {}));
+    const rect = { l: -40, t: -40, r: cam.w + 40, b: cam.h + 40 };
+    const labelBoxes = [];
+    const spotlight = spotlightOn();
+    const list = store.s.items;
+    const pass = (landmarks) => {
+      for (const item of list) {
+        const info = CATEGORIES[item.cat];
+        if (info.landmark !== landmarks) continue;
+        if (!visible(item)) continue;
+        const [sx, sy] = cam.toScreen(item.x, item.y);
+        if (sx < rect.l || sy < rect.t || sx > rect.r || sy > rect.b) continue;
+        const on = !spotlight || lit(item);
+        const iconKey = iconFor(item, avail);
+        const asIcon = landmarks || z >= 2.2 || (spotlight && on);
+        const size = landmarks ? 22 + Math.min(14, 5 * Math.log2(z + 1)) : 13 + Math.min(14, 4 * Math.log2(z / 2.2 + 1));
+        let alpha = on ? 1 : 0.16;
+        for (const st of storms) {
+          const R = (store.s.config?.stormRadiusUu || 60000);
+          if (Math.hypot(item.x - st.x, item.y - st.y) < R) alpha *= reduced ? 0.6 : 0.55 + 0.25 * Math.sin(perf / 90 + hashStr(item.uid));
+        }
+        ctx.globalAlpha = alpha;
+        let r;
+        if (asIcon && iconKey) {
+          const pic = icon(iconKey, view.skin);
+          if (pic) {
+            if (on && spotlight) halo(sx, sy, size, info.color, perf, reduced);
+            ctx.drawImage(pic, sx - size / 2, sy - size / 2, size, size);
+            r = size / 2;
+          }
+        }
+        if (r === undefined) {
+          r = asIcon ? 5.5 : 3.2;
+          ctx.fillStyle = info.color; ctx.strokeStyle = S.ink; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.arc(sx, sy, r, 0, TAU); ctx.fill();
+          if (asIcon) ctx.stroke();
+          if (on && spotlight) halo(sx, sy, r * 2.4, info.color, perf, reduced);
+        }
+        ctx.globalAlpha = 1;
+        drawn.push({ item, sx, sy, r: Math.max(r, 7) });
+        const wantLabel = view.layers.labels && alpha > 0.5 && ((landmarks && z >= 2.6) || (spotlight && on && z >= 1.2) || view.hoverUid === item.uid || view.selectedUid === item.uid);
+        if (wantLabel) label(labelFor(item), sx, sy + r + 3, S, labelBoxes);
+      }
+    };
+    pass(false);
+    pass(true);
+  }
+
+  function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i += 1) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return (h >>> 0) % 628 / 100; }
+
+  function halo(sx, sy, r, color, perf, reduced) {
+    const pulse = reduced ? 0.5 : (Math.sin(perf / 380 + sx * 0.01) + 1) / 2;
+    ctx.save();
+    ctx.strokeStyle = color; ctx.globalAlpha = 0.5 + 0.35 * pulse; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(sx, sy, r * (0.62 + 0.12 * pulse), 0, TAU); ctx.stroke();
+    ctx.restore();
+  }
+
+  function label(text, sx, sy, S, boxes) {
+    ctx.font = "600 11px Georgia, serif";
+    const w = ctx.measureText(text).width + 6;
+    const box = { l: sx - w / 2, t: sy, r: sx + w / 2, b: sy + 14 };
+    for (const o of boxes) if (box.l < o.r && box.r > o.l && box.t < o.b && box.b > o.t) return;
+    boxes.push(box);
+    ctx.textAlign = "center"; ctx.textBaseline = "top";
+    ctx.lineWidth = 3; ctx.strokeStyle = S.labelHalo; ctx.strokeText(text, sx, sy + 1);
+    ctx.fillStyle = S.label; ctx.fillText(text, sx, sy + 1);
+  }
+
+  function wormGlyph(sx, sy, size, S, heading) {
+    ctx.save();
+    ctx.translate(sx, sy); ctx.rotate(heading);
+    ctx.fillStyle = S.worm; ctx.strokeStyle = S.ink; ctx.lineWidth = 1;
+    // a segmented body trailing behind a toothed mouth
+    for (let i = 4; i >= 1; i -= 1) { ctx.beginPath(); ctx.arc(-i * size * 0.2, Math.sin(i * 1.3) * size * 0.12, size * (0.17 - i * 0.012), 0, TAU); ctx.fill(); }
+    ctx.beginPath(); ctx.arc(0, 0, size * 0.28, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#fff4d6";
+    for (let i = 0; i < 6; i += 1) { const a = (i / 6) * TAU; ctx.beginPath(); ctx.moveTo(Math.cos(a) * size * 0.2, Math.sin(a) * size * 0.2); ctx.lineTo(Math.cos(a + 0.18) * size * 0.34, Math.sin(a + 0.18) * size * 0.34); ctx.lineTo(Math.cos(a - 0.18) * size * 0.34, Math.sin(a - 0.18) * size * 0.34); ctx.fill(); }
+    ctx.restore();
+  }
+
+  function drawLive(objects, S, perf, wall, storms, reduced) {
+    const z = cam.zoom / cam.fitZoom;
+    const avail = new Set(Object.keys(store.s.config?.icons || {}));
+    const sweep = view.skin === "thumper" && !reduced ? ((perf / 7000) % 1) * TAU : null;
+    const spotlight = spotlightOn();
+    const boxes = [];
+    for (const d of objects) {
+      const item = d.item;
+      if (view.layers.cats[item.cat] === false) continue;
+      const sub = view.layers.subs[item.cat];
+      if (sub && item.sub && sub[item.sub] === false) continue;
+      if (item.cat === "storm" || item.cat === "coriolis") {
+        const [sx, sy] = cam.toScreen(d.x, d.y);
+        ctx.fillStyle = S.sand; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, TAU); ctx.fill();
+        drawn.push({ item, sx, sy, r: 14, x: d.x, y: d.y });
+        if (view.layers.labels) label(item.title, sx, sy + 8, S, boxes);
+        continue;
+      }
+      const [sx, sy] = cam.toScreen(d.x, d.y);
+      if (sx < -60 || sy < -60 || sx > cam.w + 60 || sy > cam.h + 60) continue;
+      if (item.cat === "field" && item.st === "post") continue; // settled: nothing to see
+      const on = !spotlight || lit(item);
+      ctx.globalAlpha = on ? 1 : 0.16;
+      let r = 4;
+      if (item.cat === "worm") {
+        const size = 26 + Math.min(10, 4 * Math.log2(z + 1));
+        const trail = store.trail(item.id, store.s.scrub === null ? null : wall);
+        let heading = 0;
+        if (trail.length > 1) { const a = trail[Math.max(0, trail.length - 4)]; heading = Math.atan2(sy - cam.toScreen(a[0], a[1])[1], sx - cam.toScreen(a[0], a[1])[0]); }
+        if (view.layers.rings) ripples(d, sx, sy, S, perf, reduced);
+        wormGlyph(sx, sy, size, S, heading);
+        r = size / 2;
+      } else {
+        const key = iconFor(item, avail);
+        const pic = key && icon(key, view.skin);
+        if (pic) { const size = item.cat === "player" ? 22 : 18; ctx.drawImage(pic, sx - size / 2, sy - size / 2, size, size); r = size / 2; }
+        else {
+          ctx.fillStyle = item.sub === "infected" ? "#8fd14f" : CATEGORIES[item.cat].color;
+          ctx.strokeStyle = S.ink; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.arc(sx, sy, 3.4, 0, TAU); ctx.fill(); ctx.stroke();
+          r = 3.4;
+        }
+      }
+      if (item.cat === "field") r = Math.max(r, fieldMarks(item, sx, sy, S, perf, reduced));
+      else if (item.cat === "ship") r = Math.max(r, shipMarks(item, sx, sy, S, perf, reduced));
+      if (sweep !== null) {
+        const ang = Math.atan2(sy - cam.h / 2, sx - cam.w / 2);
+        const behind = ((sweep - ang) % TAU + TAU) % TAU / TAU; // 0 just swept
+        ctx.globalAlpha = (1 - behind) * 0.9 * (on ? 1 : 0.2);
+        ctx.strokeStyle = S.accent; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(sx, sy, r + 4 + behind * 12, 0, TAU); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      if (on && spotlight && item.cat !== "worm") halo(sx, sy, r * 2.4, CATEGORIES[item.cat].color, perf, reduced);
+      drawn.push({ item, sx, sy, r: Math.max(r, 9), x: d.x, y: d.y });
+      if (view.layers.labels && (item.cat === "worm" || view.hoverUid === item.uid || view.selectedUid === item.uid)) label(item.title, sx, sy + r + 3, S, boxes);
+    }
+  }
+
+  // A spice field in the feed. Bubbling: pulsing rings and a ring that fills
+  // toward the eruption (the phase is 302 s). Erupted: a ring that drains with
+  // the yield left. Returns the radius the marker takes up.
+  function fieldMarks(item, sx, sy, S, perf, reduced) {
+    const colour = CATEGORIES.field.color;
+    ctx.save();
+    ctx.lineWidth = 2.4; ctx.strokeStyle = colour;
+    if (item.st === "pre") {
+      const left = item.e ? Math.max(0, item.e - store.serverNow()) : null;
+      const frac = left === null ? 0 : 1 - Math.min(1, left / 302000);
+      const rings = reduced ? [0.5] : [0, 0.5].map((o) => ((perf / 1500) + o) % 1);
+      for (const p of rings) { ctx.globalAlpha = (1 - p) * 0.7; ctx.beginPath(); ctx.arc(sx, sy, 9 + p * 22, 0, TAU); ctx.stroke(); }
+      ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(sx, sy, 15, 0, TAU); ctx.stroke();
+      ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(sx, sy, 15, -Math.PI / 2, -Math.PI / 2 + frac * TAU); ctx.stroke();
+      if (left !== null && cam.zoom / cam.fitZoom > 1.4) {
+        const m = Math.floor(left / 60000); const sec = String(Math.floor((left % 60000) / 1000)).padStart(2, "0");
+        ctx.font = "700 11px ui-monospace, monospace"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+        ctx.lineWidth = 3; ctx.strokeStyle = S.labelHalo; ctx.strokeText(`${m}:${sec}`, sx, sy + 18);
+        ctx.fillStyle = S.label; ctx.fillText(`${m}:${sec}`, sx, sy + 18);
+      }
+    } else if (item.st === "bloom") {
+      if (item.f >= 0) {
+        ctx.globalAlpha = 0.3; ctx.beginPath(); ctx.arc(sx, sy, 15, 0, TAU); ctx.stroke();
+        ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(sx, sy, 15, -Math.PI / 2, -Math.PI / 2 + item.f * TAU); ctx.stroke();
+      }
+    }
+    ctx.restore();
+    return 15;
+  }
+
+  // A fallen ship in the feed: a streak while it falls, a ring when it has landed.
+  function shipMarks(item, sx, sy, S, perf, reduced) {
+    ctx.save();
+    ctx.strokeStyle = CATEGORIES.ship.color; ctx.lineWidth = 2;
+    if (item.st === "falling") {
+      const p = reduced ? 0.5 : (perf / 900) % 1;
+      const g = ctx.createLinearGradient(sx - 60, sy - 90, sx, sy);
+      g.addColorStop(0, "rgba(255,200,120,0)"); g.addColorStop(1, "rgba(255,200,120,.95)");
+      ctx.strokeStyle = g; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(sx - 60, sy - 90); ctx.lineTo(sx, sy); ctx.stroke();
+      ctx.strokeStyle = CATEGORIES.ship.color; ctx.globalAlpha = 1 - p; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(sx, sy, 8 + p * 26, 0, TAU); ctx.stroke();
+    } else if (item.st === "landed") {
+      ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.arc(sx, sy, 13, 0, TAU); ctx.stroke();
+    } else {
+      ctx.globalAlpha = 0.5; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.arc(sx, sy, 13, 0, TAU); ctx.stroke();
+    }
+    ctx.restore();
+    return 13;
+  }
+
+  // Seismic rings: the ground carries a worm's passing outward.
+  function ripples(d, sx, sy, S, perf, reduced) {
+    const maxR = Math.max(24, (store.s.config?.wormRingUu || 20000) * cam.zoom);
+    ctx.save();
+    ctx.lineWidth = 1.6;
+    const rings = reduced ? [0.92] : [0, 0.5].map((o) => ((perf / 2600) + d.item.id * 0.37 + o) % 1);
+    for (const p of rings) {
+      ctx.strokeStyle = `${S.ripple}${(reduced ? 0.5 : (1 - p) * 0.6).toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(sx, sy, 8 + p * maxR, 0, TAU); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // The signed-in player's own bases (square) and vehicles (diamond). Private: it is
+  // never part of the public data and is not searchable or shared in a link.
+  function drawMine(S) {
+    const mine = view.mine;
+    if (!mine?.length || !store.s.mapKey) return;
+    ctx.save();
+    ctx.lineWidth = 2; ctx.strokeStyle = S.ink; ctx.fillStyle = S.accent;
+    const boxes = [];
+    for (const p of mine) {
+      if (p.map !== store.s.mapKey) continue;
+      const [sx, sy] = cam.toScreen(p.x, p.y);
+      if (sx < -40 || sy < -40 || sx > cam.w + 40 || sy > cam.h + 40) continue;
+      ctx.beginPath();
+      if (p.kind === "base") ctx.rect(sx - 7, sy - 7, 14, 14);
+      else { ctx.moveTo(sx, sy - 9); ctx.lineTo(sx + 8, sy); ctx.lineTo(sx, sy + 9); ctx.lineTo(sx - 8, sy); ctx.closePath(); }
+      ctx.fill(); ctx.stroke();
+      if (view.layers.labels && p.name) label(p.name, sx, sy + 16, S, boxes);
+    }
+    ctx.restore();
+  }
+
+  function drawEruptions(S, perf, reduced) {
+    for (let i = eruptions.length - 1; i >= 0; i -= 1) {
+      const e = eruptions[i];
+      const age = (perf - e.t0) / 2600;
+      if (age >= 1) { eruptions.splice(i, 1); continue; }
+      const [sx, sy] = cam.toScreen(e.x, e.y);
+      ctx.save();
+      ctx.strokeStyle = "#ffb347"; ctx.lineWidth = 3 * (1 - age);
+      ctx.globalAlpha = 1 - age;
+      ctx.beginPath(); ctx.arc(sx, sy, 10 + age * 90, 0, TAU); ctx.stroke();
+      if (!reduced) {
+        ctx.fillStyle = "#ffcf7a";
+        for (let k = 0; k < 28; k += 1) {
+          const a = hash(k + 11) * TAU; const sp = 20 + hash(k) * 70;
+          ctx.globalAlpha = (1 - age) * 0.9;
+          ctx.fillRect(sx + Math.cos(a) * sp * age, sy + Math.sin(a) * sp * age * 0.5 - age * 60 * hash(k + 5) + age * age * 40, 2, 2);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  function selectedPos(objects, wall) {
+    const uid = view.selectedUid;
+    if (!uid) return null;
+    const staticItem = store.s.byUid.get(uid);
+    if (staticItem) return { x: staticItem.x, y: staticItem.y, item: staticItem };
+    const d = objects.find((o) => o.item.uid === uid);
+    return d ? { x: d.x, y: d.y, item: d.item } : null;
+  }
+
+  function drawSelection(S, perf, objects, wall, reduced) {
+    const sel = selectedPos(objects, wall);
+    if (view.selectedUid !== lastSelected) { lastSelected = view.selectedUid; selectedSince = perf; }
+    view.selectedWorld = sel ? { x: sel.x, y: sel.y } : null;
+    if (!sel) return;
+    const [sx, sy] = cam.toScreen(sel.x, sel.y);
+    const pulse = reduced ? 0.4 : (Math.sin(perf / 260) + 1) / 2;
+    ctx.save();
+    ctx.strokeStyle = S.accent; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(sx, sy, 20 + pulse * 4, 0, TAU); ctx.stroke();
+    ctx.globalAlpha = 0.6; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(sx, sy, 30 + pulse * 8, 0, TAU); ctx.stroke();
+    // corner brackets: a target being surveyed
+    ctx.globalAlpha = 1; ctx.lineWidth = 2;
+    for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      ctx.beginPath(); ctx.moveTo(sx + dx * 38, sy + dy * 26); ctx.lineTo(sx + dx * 38, sy + dy * 38); ctx.lineTo(sx + dx * 26, sy + dy * 38); ctx.stroke();
+    }
+    if (view.origin) {
+      const [ox, oy] = cam.toScreen(view.origin.x, view.origin.y);
+      ctx.setLineDash([6, 6]); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(sx, sy); ctx.stroke();
+    }
+    ctx.restore();
+    view.selectedItem = sel.item;
+    // The rest of the table dims while one thing is under study.
+    const fade = reduced ? 1 : Math.min(1, (perf - selectedSince) / 700);
+    const g = ctx.createRadialGradient(sx, sy, 90, sx, sy, Math.max(cam.w, cam.h) * 0.75);
+    g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, `rgba(0,0,0,${(0.5 * fade).toFixed(3)})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, cam.w, cam.h);
+  }
+
+  function drawOrigin(S) {
+    if (!view.origin) return;
+    const [sx, sy] = cam.toScreen(view.origin.x, view.origin.y);
+    ctx.save();
+    ctx.strokeStyle = S.accent; ctx.fillStyle = S.base; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(sx, sy - 9); ctx.lineTo(sx + 9, sy); ctx.lineTo(sx, sy + 9); ctx.lineTo(sx - 9, sy); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawVignette(S, perf, reduced) {
+    const { w, h } = cam;
+    ctx.save();
+    if (view.skin === "survey") {
+      grain ||= noise(256, 255, [1, 0.92, 0.78]);
+      ctx.globalCompositeOperation = "multiply"; ctx.globalAlpha = 0.22;
+      ctx.fillStyle = ctx.createPattern(grain, "repeat"); ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.62);
+      g.addColorStop(0, "rgba(40,24,6,0)"); g.addColorStop(1, "rgba(40,24,6,.42)");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    } else {
+      scan ||= (() => { const c = document.createElement("canvas"); c.width = 4; c.height = 4; const g = c.getContext("2d"); g.fillStyle = "rgba(0,0,0,.28)"; g.fillRect(0, 0, 4, 1); return c; })();
+      ctx.fillStyle = ctx.createPattern(scan, "repeat"); ctx.fillRect(0, 0, w, h);
+      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.4, w / 2, h / 2, Math.hypot(w, h) * 0.6);
+      g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,.6)");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
+  }
+
+  // Nearest drawn thing to a screen point, or null.
+  function pick(sx, sy) {
+    let best = null; let bestD = Infinity;
+    for (let i = drawn.length - 1; i >= 0; i -= 1) {
+      const d = drawn[i];
+      const dist = Math.hypot(d.sx - sx, d.sy - sy);
+      if (dist <= d.r + 5 && dist < bestD) { best = d; bestD = dist; }
+    }
+    return best;
+  }
+
+  return {
+    resize, draw, pick,
+    erupt(x, y, perf) { eruptions.push({ x, y, t0: perf }); if (eruptions.length > 12) eruptions.shift(); },
+    animating: () => eruptions.length > 0 || [...store.s.live.values()].some((o) => o.st === "pre" || o.st === "falling"),
+    visibleCount: () => drawn.length
+  };
+}

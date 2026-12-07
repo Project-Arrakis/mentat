@@ -1,0 +1,42 @@
+[Unit]
+Description=Mentat live map (Kynes)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mentat-map
+Group=mentat-map
+WorkingDirectory=/opt/mentat
+EnvironmentFile=/etc/mentat-map.env
+ExecStart=/usr/bin/node src/map/main.js
+Restart=always
+RestartSec=5
+
+# It reads one key file and talks to one address; it needs nothing else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+UMask=0077
+LockPersonality=true
+MemoryDenyWriteExecute=false
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+ReadOnlyPaths=/opt/mentat /var/lib/mentat-map
+
+[Install]
+WantedBy=multi-user.target

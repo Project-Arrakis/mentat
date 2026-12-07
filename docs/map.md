@@ -1,0 +1,237 @@
+# Kynes, the Planetologist's Table: the live map
+
+A public, read-only map of Dune: Awakening. It shows what the game servers are doing right now (worms, storms, the Coriolis storm, NPCs, and, with the optional feed, spice fields about to erupt and fallen ships) over the fixed places the Console already knows (Imperial Testing Stations, caves, ore, spice fields, sietches, trainers, and the rest).
+
+It is a **separate process** from the Discord bot (`node src/map/main.js`, its own port, its own systemd unit, no Discord token). A crash or a flood on the public page cannot take the bot down.
+
+```
+ game servers ── mvagent ──► Console (the game host :8088) ──► map service (the bot VM) ──► tunnel ──► browsers
+                (reads                 /api/map/poi, /spice        (this repo)             home page card
+                 memory)               /api/realtime/stream
+ game host ── feed reader (optional, private) ──► /feed/v1/stream ──┘
+```
+
+The map service never reads game memory itself. It holds read-only Console keys only: the public one, plus a second one scoped to `ownedmap:read` when sign-in is on.
+
+## What the public can see, and what they cannot
+
+Privacy is built in, not filtered at the last moment:
+
+- **Allow-lists at ingest.** Objects of a kind that is not on the list are dropped the moment they arrive, so they are never held in memory. The default public kinds are `worm`, `storm`, `coriolis`, `npc`, `civilian`.
+- **Players and vehicles are off by default.** They show where people are, and so where their bases are. Turn them on only by naming them in `MENTAT_MAP_PUBLIC_KINDS`, and only if your community agrees.
+- **Actor routes are never called.** The service does not use the Console route that returns players, bases, storage or vehicles. Static rows are copied field by field.
+- **Use a key without `players:read`.** Then the Console's realtime stream cannot send players, whatever this service is set to. **Be aware:** in the Console today, `maps:read` also covers `/api/map/players`, `/api/map/bases` and `/api/map/storage`, so a leaked key could read those routes. This service never calls them, but the key can. Until the Console splits the world-data routes (`/api/map/poi`, `/spice`, `/overlays`) into their own narrower action, keep the key file `0400`, owned by the service user, and rotate it if the host is ever suspect.
+- **Signed-in players see only their own places** (see "Sign-in" below). The public layer never changes.
+- **GET and HEAD only** (one exception: signing out), strict CSP (no inline script or style), per-address stream limits and a global cap.
+
+## Set up
+
+1. **Create a Console API key** with `maps:read` and `realtime:read`, and **not** `players:read`. Put the key (one line, starting `dak_`) in a file readable only by the service user.
+2. **Copy the pictures** from your Console install (the game's art is not stored in this repository):
+   `scripts/sync-map-assets.sh <console>/web/public/images/maps /var/lib/mentat-map/assets`
+3. **Configure** `/etc/mentat-map.env` (see the table), install `systemd/mentat-map.service`, and start it.
+4. **Publish it** on its own hostname through the Cloudflare Tunnel (see the deploy runbook below; the tunnel runs on the Proxmox host, so the service listens on the VM's LAN address). Set `MENTAT_MAP_CLIENT_IP_HEADER=cf-connecting-ip` so the per-address limit sees visitors, not the tunnel. The game host itself is **not** exposed to the internet.
+5. **Light up the home-page card:** set the `MNEMONIC_MAP_URL` repository variable of `mentat-link` to the map's https address. Until then the card says "Coming soon" and is not a link.
+
+The service reaches the Console over the private network. Plain `http` to the Console is accepted only for a loopback, private-range or internal host name, because the key travels in it; anything else must be `https`. Better still, pin the link: see "Encrypted private links" below.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MENTAT_MAP_CONSOLE_URL` | required | Console address, no path |
+| `MENTAT_MAP_API_KEY_FILE` | required | file holding the `dak_` key (plain, or `.age` encrypted, see 2b) |
+| `MENTAT_MAP_AGE_IDENTITY_FILE` / `MENTAT_MAP_AGE_BIN` | none / `/usr/bin/age` | the service's own age identity (mode 0400, not beside the encrypted files) and the `age` program, used for any `.age` secret file |
+| `MENTAT_MAP_HOST` / `MENTAT_MAP_PORT` | `127.0.0.1` / `3102` | where it listens |
+| `MENTAT_MAP_ASSETS_DIR` | none | folder filled by `sync-map-assets.sh`; without it the maps draw without art |
+| `MENTAT_MAP_PLACES_FILE` | none | optional JSON of extra fixed places (same fields as the Console's rows) |
+| `MENTAT_MAP_PUBLIC_KINDS` | `worm,storm,coriolis,npc,civilian` | live kinds shown |
+| `MENTAT_MAP_PUBLIC_TYPES` | all fixed-place types | fixed-place types shown |
+| `MENTAT_MAP_PUSH_HZ` | `2` | how often browsers get position updates (1 to 10) |
+| `MENTAT_MAP_MAX_VIEWERS` / `_PER_IP` | `200` / `4` | open live streams |
+| `MENTAT_MAP_MAX_OBJECTS` | `5000` | cap on live objects held |
+| `MENTAT_MAP_STORM_RADIUS_UU` / `MENTAT_MAP_WORM_RING_UU` | `60000` / `20000` | visual aids only; the game reports neither |
+| `MENTAT_MAP_CLIENT_IP_HEADER` | none | e.g. `cf-connecting-ip`, when behind a tunnel |
+| `MENTAT_MAP_HOME_URL` | none | https address of the "back to home" link |
+| `MENTAT_MAP_FEED_URL` / `MENTAT_MAP_FEED_TOKEN_FILE` | none | optional second source, see below |
+| `MENTAT_MAP_FEED_KINDS` | `field,ship` | which feed kinds are accepted |
+| `MENTAT_MAP_PUBLIC_URL` / `MENTAT_MAP_SESSION_SECRET_FILE` / `MENTAT_MAP_OWNED_KEY_FILE` | none | optional Steam sign-in, all three together, see "Sign-in" below |
+| `MENTAT_MAP_SESSION_HOURS` | `12` | how long a sign-in lasts (1 to 168) |
+| `MENTAT_MAP_SESSIONS_NOT_BEFORE` | none | a date such as `2026-12-07T08:00:00Z`; sign-ins made before it are refused (signs everyone out without rotating the secret) |
+| `MENTAT_MAP_CONSOLE_CERT_FILE` / `MENTAT_MAP_FEED_CERT_FILE` | none | pins the Console link / the feed link to the certificate(s) in the file (public PEM, 1 to 4): https and TLS 1.3 only, nothing else trusted |
+| `MENTAT_MAP_REQUIRE_TLS` | off | `1` refuses plain http on both links (a pin is then optional) |
+
+## Encrypted private links (TLS 1.3, pinned certificate)
+
+The bearer tokens on the two private links (map service to Console, map service to feed reader) can travel inside TLS instead of plain http. A **pin** makes the link trust one certificate only: set `MENTAT_MAP_CONSOLE_CERT_FILE` (and `MENTAT_MAP_FEED_CERT_FILE`) to a file holding the server's certificate in PEM (public, not secret). Then the service
+
+- uses **https and TLS 1.3 only** on that link and refuses a plain-http address at start;
+- trusts **only the pinned certificate(s)**, not the system store: a normally signed certificate for the same address is refused, and so is any other certificate, before the token is sent;
+- refuses to start when the pin file holds a private key, no certificate, or an expired certificate.
+
+Making the certificate is an operator step on the server that will present it (nothing in this repository runs it). For example, one that lasts a year and names the server by address: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout server.key -out server.crt -days 365 -subj "/CN=<SERVER_NAME>" -addext "subjectAltName=IP:<SERVER_IP>"`, with the key mode 0400 and kept on that server, and `server.crt` copied to the map service host. **Rotation:** put the new certificate in the pin file beside the old one, switch the server over, then remove the old one. Plan the renewal before the date: an expired pin stops the service from starting, on purpose.
+
+## Sign-in: your own bases and vehicles
+
+Optional. Off unless all three settings are present. The public map stays anonymous; a signed-in player additionally sees their own bases (squares) and vehicles (diamonds), nobody else's.
+
+How it works:
+
+1. **Sign in with Steam** sends the visitor to Steam's own OpenID page. Steam sends them back with signed fields; this service asks Steam to confirm them (`check_authentication`), checks the address, the nonce (fresh, used once) and that the login was started from the same browser (a signed, short-lived state cookie).
+2. The 17-digit id is hashed (SHA-256) at once and dropped. The hash is a **pseudonym, not anonymisation**: SteamID64 values come from a small space, so anyone who holds a hash can recover the id by trying them all. That is why the hash is never logged, never shown to the browser and goes only to the Console; the hash goes to the Console in a request header, never in a URL (URLs reach logs); a keyed hash (HMAC with a secret shared with the Console) is tracked as hardening because it needs a new Console secret. The session is one signed, `HttpOnly`, `SameSite=Lax` cookie holding the hash, a random CSRF token and an expiry. No profile name, avatar or friend data is read or kept.
+3. The page asks `/api/map/owned`. The service takes the hash **from the cookie only** (a hash in the query, header or body is ignored), asks the Console `GET /api/map/owned` with the hash in the `x-account-hash` header and its **own key** (`ownedmap:read`, a different key from the public one), and answers only that session: positions and names of rank-1 owned bases and vehicles, copied field by field. Nothing is stored on disk or logged; answers are cached in memory for 20 seconds.
+4. **Sign out** is the one POST this service accepts. It needs the CSRF token (header `x-kynes-csrf`) and this site's own `Origin`. Signing out also **revokes the session on the server** until it would have expired, so a copied cookie stops working (the list is held in memory; a restart forgets it, and the cookie's own expiry then bounds it: use `MENTAT_MAP_SESSIONS_NOT_BEFORE` or rotate the secret to cut everyone off at once).
+
+Settings: `MENTAT_MAP_PUBLIC_URL` is the bare https address of the public page (Steam sends the visitor back there); `MENTAT_MAP_SESSION_SECRET_FILE` holds one random secret of 32 or more characters (`openssl rand -base64 48 | tr -d '\n' > secret; chmod 0400`); `MENTAT_MAP_OWNED_KEY_FILE` holds a Console key whose only scope is `ownedmap:read`. The service refuses to start if the owned key equals the public key. Rotating the secret signs everyone out.
+
+The Console route comes from the Console change that adds `ownedmap:read` (not part of `maps:read`, so the public key never gains it). Create the key in the Console's API-key screen with that one scope.
+
+## Deploy runbook (operator; run on the hosts, nothing here is run for you)
+
+Where things run, and why:
+
+- **the bot VM** (the bot's VM) runs the **public map service**: the page, Steam sign-in, sessions, rate limits and the Console keys. It faces the internet through the tunnel, so it is kept off the game host: a flood or a compromise there does not start on the machine that runs the game.
+- **the game host** (the game host) runs only what must be there: the Console (already, on :8088) and, optionally, the **feed reader**, which needs the game's process memory. The reader serves a read-only stream on the game host's LAN address, firewalled to the bot VM alone. Nothing public listens on the game host.
+- The **Proxmox host** runs the existing `<TUNNEL_NAME>` Cloudflare Tunnel, which is **dashboard-managed**: the ingress list lives in Cloudflare's Tunnel Configuration, and editing `/etc/cloudflared/config.yml` does not change routing (see `compliance/runbooks/backup-recovery.md`). The tunnel forwards to the map service on the bot VM.
+
+```
+ browsers ─► Cloudflare ─► tunnel (Proxmox host) ─► map service (the bot VM :3102)
+                                                       │  Console key(s), http, LAN only
+                                                       ├──► Console (the game host :8088)
+                                                       └──► feed reader (the game host :<FEED_PORT>, optional)
+```
+
+Addresses below: `<BOT_VM_IP>` is the bot VM's LAN address, `<GAME_HOST_IP>` is the game host's , `<MENTAT_DIR>` is where the mentat checkout lives on the bot VM (the unit file assumes `/opt/mentat`; edit `WorkingDirectory` and `ReadOnlyPaths` if it is elsewhere).
+
+**0. Check the route** (from the bot VM; changes nothing): `curl -s -o /dev/null -w '%{http_code}
+' http://<GAME_HOST_IP>:8088/` should answer with an HTTP code (200, 302 or 401 all mean "reachable"). If it times out, the bot VM cannot reach the Console and a firewall rule or route is needed first. The Console listens on 8088, not on 3000 (that port is Grafana).
+
+**1. On the game host**, copy the map art out of the Console's install (read-only) to a scratch folder, then to the bot VM (the art stays out of git):
+
+```
+scripts/sync-map-assets.sh <CONSOLE_DIR>/console/web/public/images/maps /tmp/kynes-assets
+scp -r /tmp/kynes-assets <BOT_VM_USER>@<BOT_VM_IP>:/tmp/ && rm -r /tmp/kynes-assets
+```
+
+**2. On the bot VM** (as root):
+
+```
+useradd --system --home /var/lib/mentat-map --create-home --shell /usr/sbin/nologin mentat-map
+install -d -o mentat-map -g mentat-map -m 0750 /var/lib/mentat-map/assets /etc/mentat-map
+mv /tmp/kynes-assets/* /var/lib/mentat-map/assets/ && chown -R mentat-map:mentat-map /var/lib/mentat-map/assets
+# the read-only Console key (maps:read + realtime:read, NOT players:read), one line:
+install -o mentat-map -g mentat-map -m 0400 /dev/stdin /etc/mentat-map/api.key   # paste the dak_ key, then Ctrl-D
+# the checkout must be this branch or main once merged; Node 22 is already there for the bot
+cd <MENTAT_DIR> && npm ci --omit=dev
+cat >/etc/mentat-map.env <<EOF2
+MENTAT_MAP_CONSOLE_URL=http://<GAME_HOST_IP>:8088
+MENTAT_MAP_API_KEY_FILE=/etc/mentat-map/api.key
+MENTAT_MAP_HOST=<BOT_VM_IP>
+MENTAT_MAP_PORT=3102
+MENTAT_MAP_ASSETS_DIR=/var/lib/mentat-map/assets
+MENTAT_MAP_CLIENT_IP_HEADER=cf-connecting-ip
+EOF2
+chmod 0640 /etc/mentat-map.env && chgrp mentat-map /etc/mentat-map.env
+# firewall FIRST (default deny in, then allow only the tunnel host), before anything listens on the LAN:
+ufw default deny incoming && ufw allow from <PROXMOX_IP> to any port 3102 proto tcp && ufw status verbose   # confirm it says Status: active
+cp systemd/mentat-map.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now mentat-map
+curl -s http://<BOT_VM_IP>:3102/healthz        # {"ok":true}
+```
+
+Port 3102 must stay closed to every LAN host except the tunnel host (the firewall step above; `ufw allow` alone restricts nothing unless ufw is enabled with a default of deny). The service trusts `cf-connecting-ip`, so a host that can reach the port directly could forge it and defeat every rate limit.
+
+**2b. Keys encrypted with age instead of plain files (the same pattern as the collector; optional but preferred).** Any secret file whose name ends in `.age` (the Console key, the owned key, the session secret) is decrypted once at start with `/usr/bin/age` and the service's own identity, and held in memory only: it is never written out or put in an environment variable. Set it up like this:
+
+```
+apt-get install -y age                                             # gives /usr/bin/age
+install -d -o mentat-map -g mentat-map -m 0700 /var/lib/mentat-map/id
+sudo -u mentat-map sh -c 'umask 077; age-keygen -o /var/lib/mentat-map/id/identity'   # prints the public line (age1...)
+```
+
+On the operator's PC, encrypt the pasted key to that public line (`age -r age1... -o api.key.age`, with the key typed at a hidden prompt, so only ciphertext leaves the PC), copy only the `.age` file to `/etc/mentat-map/api.key.age` (owner root, group mentat-map, mode 0440), and set `MENTAT_MAP_API_KEY_FILE=/etc/mentat-map/api.key.age` and `MENTAT_MAP_AGE_IDENTITY_FILE=/var/lib/mentat-map/id/identity` in the env file. The service refuses to start if the identity is readable by anyone but its owner, if it sits in the same folder as an encrypted secret, if `MENTAT_MAP_AGE_BIN` (default `/usr/bin/age`) is not an absolute path, or if decryption fails. To rotate a key, encrypt the new one to the same public line, replace the `.age` file (keep the old as `.old`), and restart. Never reuse another service's identity and never join another service's group.
+
+**3. Sign-in (optional)**, once the Console carries `ownedmap:read`: create a second Console key with only that scope, then on the bot VM add `/etc/mentat-map/owned.key` (0400, owner mentat-map) and a session secret `/etc/mentat-map/session.secret` (0400), and add these lines to the env file, then `systemctl restart mentat-map`:
+
+```
+MENTAT_MAP_PUBLIC_URL=https://<PUBLIC_HOSTNAME>
+MENTAT_MAP_SESSION_SECRET_FILE=/etc/mentat-map/session.secret
+MENTAT_MAP_OWNED_KEY_FILE=/etc/mentat-map/owned.key
+```
+
+**4. Feed reader (optional, later)**: the reader on the game host listens on `<GAME_HOST_IP>:<FEED_PORT>` (not loopback), firewalled on the game host to `<BOT_VM_IP>` only, with a bearer token. On the bot VM add `MENTAT_MAP_FEED_URL=http://<GAME_HOST_IP>:<FEED_PORT>` and `MENTAT_MAP_FEED_TOKEN_FILE=/etc/mentat-map/feed.token` (0400). The token crosses the private LAN in plain http, which the config accepts for private addresses only.
+
+**5. In Cloudflare** (the dashboard, since the tunnel is dashboard-managed): Zero Trust, Networks, Tunnels, `<TUNNEL_NAME>`, Public Hostname, add `<PUBLIC_HOSTNAME>` with service `http://<BOT_VM_IP>:3102`. Adding the public hostname creates the DNS record. Check with `journalctl -u cloudflared` on the Proxmox host.
+
+**6. Home page:** set the `MNEMONIC_MAP_URL` repository variable of `mentat-link` to `https://<PUBLIC_HOSTNAME>/`, then re-run its deploy.
+
+**Check the coordinates:** with the map open, find a worm the game also shows and confirm the dot is in the same place (the realtime stream and the Console's fixed places are assumed to share one coordinate space; this has not yet been checked on live data).
+
+**Roll back:** `systemctl disable --now mentat-map` on the bot VM, remove the public hostname, clear `MNEMONIC_MAP_URL`. Nothing else depends on it.
+
+## Try it without a game server
+
+```
+npm run map:fake-console -- --port 18088 --key dak_00000000_fake
+echo dak_00000000_fake > /tmp/key
+MENTAT_MAP_CONSOLE_URL=http://127.0.0.1:18088 MENTAT_MAP_API_KEY_FILE=/tmp/key \
+MENTAT_MAP_FEED_URL=http://127.0.0.1:18088 MENTAT_MAP_FEED_TOKEN_FILE=/tmp/key \
+MENTAT_MAP_ASSETS_DIR=./map-assets npm run map
+```
+
+The fake Console moves worms, storms and NPCs, cycles spice fields through bubbling, erupted and settled, and drops ships. It also sends players and vehicles on purpose, to show the service discards them.
+
+## Where each kind of place comes from (design; not built yet)
+
+The map draws three kinds of thing, and each has one right source. Mixing them is how a map shows places that are not there.
+
+| Layer | Source | Why |
+|---|---|---|
+| **Static places of the live Deep Desert layout** (labs, caves, shipwrecks, outposts, testing stations) | The layout's data, read from the game's own files, chosen by the live layout number | The game ships twelve Deep Desert layouts and each Coriolis cycle picks one. The database does not hold these places until players find them. |
+| **Which layout is live** | The Console's `coriolisLayout` (0 to 11) from `/api/map/markers`; `null` means unknown | The Deep Desert server states its choice once at startup and the Console reads it from its log. Show no layout-specific places while it is `null`. |
+| **Places players have found** | `dune.markers` through the Console, matched on **map and dimension** | Discovery adds places a whole area at a time. Hagga Basin keeps its permanent places (vendors, sietches, caves, camps) with dimension -1, meaning every dimension. |
+| **Volatile state** (a field about to erupt, a fallen ship, a countdown) | The feed reader over `/proc`, read-only | Not stored anywhere else. |
+
+Things to get right:
+
+- **Dimension.** In single player the dimension is 0. On a server each map has its own dimension, and permanent rows use -1. Never filter on dimension 0; key on map and dimension together.
+- **After the weekly storm** the Deep Desert has no found places until players explore again. Hagga Basin keeps its permanent places and loses its renewable resources. An empty database is normal then, so the static layer, not the database, must carry the map.
+- **Old markers can pile up.** Where a server turns the Coriolis database wipe off, old Deep Desert markers stay, and the Console's own cleanup sweeps them before the storm. Do not draw a found place from a layout that is no longer live.
+- **Do not draw a place twice.** A found place and the same static place are one place: join them by position, and draw it once.
+- **The art is separate.** The per-layout pictures follow the same live layout number. They are private until cleared to ship.
+
+## Feed contract (optional second source)
+
+The Console's agent reads worms, storms and NPCs. It does not read **spice-field state** (the countdown to an eruption, how much is left) or **fallen ships**. A reader on the game host can supply them. The reader is the private repository `Project-Arrakis/kynes-feed`, kept outside this one (it needs the game's memory layout, which is kept private); this service only defines what it must send, and validates every field again on arrival.
+
+`GET /feed/v1/stream` with `Authorization: Bearer <token>`, as `text/event-stream`. One event type, `snap`, a **full** state snapshot of the feed's kinds, every few seconds:
+
+```json
+{ "t": 1796618507935,
+  "objects": [
+    { "i": "field:-2749,-238525", "k": "field", "map": "DeepDesert", "c": "large",
+      "x": -2749, "y": -238525, "z": 3314, "st": "pre", "e": 1796618809935 },
+    { "i": "field:466325,-85299", "k": "field", "map": "DeepDesert", "c": "flour",
+      "x": 466325, "y": -85299, "z": 1641, "st": "bloom", "e": 1796625000000, "f": 0.62 },
+    { "i": "ship:DE_Tn_SmallShipwreck_01", "k": "ship", "map": "HaggaBasin", "c": "smallshipwreck",
+      "x": -20000, "y": 90000, "z": 1500, "st": "landed" } ] }
+```
+
+| Field | Meaning |
+|---|---|
+| `i` | stable id, at most 64 characters |
+| `k` | `field` or `ship` |
+| `map` | `HaggaBasin`, `DeepDesert` or `PolarCap_1` (the realtime names `Survival_1`, `DeepDesert_1` are accepted too) |
+| `c` | field: `small`, `medium`, `large`, `flour`. ship: a lower-case slug |
+| `x`, `y`, `z` | world centimetres, the same space as the Console's rows |
+| `st` | field: `pre` (the ground bubbles), `bloom` (erupted, harvestable), `post` (settled; not drawn). ship: `falling`, `landed`, `waiting` |
+| `e` | optional epoch milliseconds: when a `pre` field erupts, or a `bloom` expires |
+| `f` | optional 0 to 1: the share of a `bloom`'s yield still unharvested |
+
+Rules the reader should follow: one snapshot per map set must contain every field and ship it knows (an absent id means gone); only the server's active dimension is reported; and a Hagga Basin snapshot merges every server process that serves that map. If the stream drops, the map removes the feed's objects and says the feed is paused. It never shows frozen state as live.
+
+The Chronicle (the page's feed of events) reports a field starting to bubble, erupting, and a ship falling or landing. It stays silent on the first snapshot, so a restart does not replay old events.
+
+## Known limits
+
+- **Coordinates.** Console rows and the realtime stream share a coordinate space on the evidence of the Console's own map, but this has to be confirmed on the live servers (a worm known to be at a place should draw there). Fix any offset in one place, `src/map/realtimeHub.js`.
+- **Storm and worm radii** are visual aids; the game does not report them.
+- **History** (the "Prescience" scrubber) is in memory for the last hour and resets when the service restarts.
+- **Art** is not in this repository (see `scripts/sync-map-assets.sh`); without it the map draws on a plain survey grid.

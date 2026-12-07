@@ -28,3 +28,6 @@ data/
 *.db-shm
 *.sqlite
 *.sqlite3
+
+# The map service serves game art copied from an operator's own Console install (scripts/sync-map-assets.sh). Never commit it.
+map-assets/
