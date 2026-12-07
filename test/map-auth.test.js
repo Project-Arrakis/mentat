@@ -9,7 +9,7 @@ import { loadMapConfig, MapConfigError } from "../src/map/config.js";
 import { createConsoleClient } from "../src/map/consoleClient.js";
 import { createRealtimeHub } from "../src/map/realtimeHub.js";
 import { createStaticStore } from "../src/map/staticStore.js";
-import { createMapApp } from "../src/map/server.js";
+import { createMapApp, ipKey } from "../src/map/server.js";
 import { createAuth, hashSteamId, parseCookies, STEAM_ENDPOINT } from "../src/map/auth.js";
 import { createOwnedSource, sanitizeOwned } from "../src/map/ownedSource.js";
 import { startFakeConsole, FAKE_OWNED, sha256Hex } from "../scripts/map-fake-console.js";
@@ -309,4 +309,35 @@ test("helpers: the hash is SHA-256 of the decimal id, and cookie parsing keeps t
   assert.equal(parseCookies("a=1; b=2; a=3").a, "1");
   assert.equal(parseCookies(undefined).a, undefined);
   assert.ok(Object.keys(FAKE_OWNED).length >= 2);
+});
+
+// ---- review fixes ---------------------------------------------------------------------------------
+test("sign-in: a failed return clears only the login-state cookie and never the live session", async (t) => {
+  const h = await harness(t);
+  const login = await begin(h.base);
+  const bad = steamQuery(h.base, login.state, ALICE, { "openid.mode": "cancel" });
+  const res = await fetch(`${h.base}/auth/steam/return?${bad}`, { redirect: "manual", headers: { cookie: login.cookie, "x-test-ip": "10.9.9.9" } });
+  assert.equal(res.headers.get("location"), "/?signin=failed");
+  const cookies = res.headers.getSetCookie().join("\n");
+  assert.match(cookies, /kynes_state=/);
+  assert.doesNotMatch(cookies, /kynes_session=/);
+});
+
+test("sign-in: two concurrent returns with the same Steam reply sign in only once", async (t) => {
+  const h = await harness(t);
+  const login = await begin(h.base);
+  const q = steamQuery(h.base, login.state, ALICE);
+  const go = (ip) => fetch(`${h.base}/auth/steam/return?${q}`, { redirect: "manual", headers: { cookie: login.cookie, "x-test-ip": ip } });
+  const [a, b] = await Promise.all([go("10.2.2.1"), go("10.2.2.2")]);
+  const ok = [a, b].filter((r) => r.headers.get("location") === "/?signin=ok").length;
+  assert.equal(ok, 1);
+});
+
+test("rate limits: an IPv6 visitor is keyed by its /64, IPv4 and mapped addresses by themselves", () => {
+  assert.equal(ipKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), ipKey("2001:db8:1:2:1:2:3:4"));
+  assert.notEqual(ipKey("2001:db8:1:2::1"), ipKey("2001:db8:1:3::1"));
+  assert.equal(ipKey("::1"), ipKey("::1"));
+  assert.equal(ipKey("203.0.113.9"), "203.0.113.9");
+  assert.equal(ipKey("::ffff:203.0.113.9"), "::ffff:203.0.113.9");
+  assert.equal(ipKey("unknown"), "unknown");
 });
