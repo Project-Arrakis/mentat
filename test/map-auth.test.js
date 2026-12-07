@@ -37,7 +37,7 @@ async function harness(t, { steamAnswer = "ns:http://specs.openid.net/auth/2.0\n
     })
     : null;
   const owned = signIn ? createOwnedSource({ client: createConsoleClient({ baseUrl: fake.url, apiKey: ownedClientKey }), cacheMs: 0 }) : null;
-  const config = { publicKinds: ["worm"], feed: null, publicTypes: ["ore"], pushHz: 2, stormRadiusUu: 1, wormRingUu: 1, homeUrl: "", assetsDir: "", maxViewers: 5, maxViewersPerIp: 5, clientIpHeader: "" };
+  const config = { publicKinds: ["worm"], feed: null, publicTypes: ["ore"], pushHz: 2, stormRadiusUu: 1, wormRingUu: 1, homeUrl: "", assetsDir: "", maxViewers: 5, maxViewersPerIp: 5, clientIpHeader: "x-test-ip" };
   server.on("request", createMapApp({ config, hub, store, auth, owned }));
   t.after(async () => { hub.stop(); server.closeAllConnections?.(); server.close(); await fake.close(); });
   return { fake, base, steam, auth };
@@ -46,8 +46,8 @@ async function harness(t, { steamAnswer = "ns:http://specs.openid.net/auth/2.0\n
 const pair = (setCookies) => setCookies.map((c) => c.split(";")[0]).filter((c) => !/=$/.test(c)).join("; ");
 
 // Start a login and return what the browser would hold and what Steam would be sent back.
-async function begin(base) {
-  const res = await fetch(`${base}/auth/steam/login`, { redirect: "manual" });
+async function begin(base, ip = "10.1.1.1") {
+  const res = await fetch(`${base}/auth/steam/login`, { redirect: "manual", headers: { "x-test-ip": ip } });
   assert.equal(res.status, 302);
   const location = new URL(res.headers.get("location"));
   const returnTo = new URL(location.searchParams.get("openid.return_to"));
@@ -176,10 +176,12 @@ test("sign-in: no cookie, a forged cookie, a tampered cookie and an expired cook
 
 test("sign-in: every way of faking Steam's answer fails and signs nobody in", async (t) => {
   const h = await harness(t);
+  let n = 0;
   const fails = async (label, mutate, cookieFor) => {
-    const login = await begin(h.base);
+    const ip = `10.2.0.${++n}`; // each case from its own address, so the login limiter does not stand in for the check under test
+    const login = await begin(h.base, ip);
     const q = mutate(login);
-    const res = await fetch(`${h.base}/auth/steam/return?${q}`, { redirect: "manual", headers: { cookie: cookieFor ? cookieFor(login) : login.cookie } });
+    const res = await fetch(`${h.base}/auth/steam/return?${q}`, { redirect: "manual", headers: { "x-test-ip": ip, cookie: cookieFor ? cookieFor(login) : login.cookie } });
     assert.equal(res.headers.get("location"), "/?signin=failed", label);
     assert.ok(!res.headers.getSetCookie().some((c) => /kynes_session=[^;]+\./.test(c)), `${label}: no session issued`);
   };
@@ -203,6 +205,15 @@ test("sign-in: every way of faking Steam's answer fails and signs nobody in", as
   const res = await fetch(`${refusing.base}/auth/steam/return?${steamQuery(refusing.base, login.state, ALICE)}`, { redirect: "manual", headers: { cookie: login.cookie } });
   assert.equal(res.headers.get("location"), "/?signin=failed");
   assert.equal(refusing.steam.asked.length, 1);
+});
+
+test("sign-in: login attempts from one address are rate limited", async (t) => {
+  const h = await harness(t);
+  const codes = [];
+  for (let i = 0; i < 25; i += 1) codes.push((await fetch(`${h.base}/auth/steam/login`, { redirect: "manual", headers: { "x-test-ip": "10.3.0.1" } })).status);
+  assert.equal(codes.filter((c) => c === 302).length, 20);
+  assert.equal(codes.filter((c) => c === 429).length, 5);
+  assert.equal((await fetch(`${h.base}/auth/steam/login`, { redirect: "manual", headers: { "x-test-ip": "10.3.0.2" } })).status, 302, "another address is unaffected");
 });
 
 test("sign-in: a Steam reply cannot be used twice", async (t) => {
