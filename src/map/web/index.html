@@ -16,6 +16,10 @@
   <h1 class="brand"><span class="sigil" aria-hidden="true"></span>Kynes<span class="brand-sub">the Planetologist's Table</span></h1>
   <div class="tabs" id="tabs" role="tablist" aria-label="Map"></div>
   <div class="bar-end">
+    <span class="auth" id="auth" hidden>
+      <a class="btn" id="signin" href="/auth/steam/login" title="Show your own bases and vehicles. Nobody else sees them.">Sign in with Steam</a>
+      <button type="button" class="btn" id="signout" hidden></button>
+    </span>
     <span class="pill" id="status" role="status" aria-live="polite">Connecting</span>
     <div class="seg" role="group" aria-label="Instrument">
       <button type="button" id="skin-survey" aria-pressed="true" title="Survey chart (S)">Survey</button>

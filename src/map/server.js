@@ -30,7 +30,7 @@ const SECURITY_HEADERS = {
   "permissions-policy": "geolocation=(), camera=(), microphone=(), payment=()"
 };
 
-export function createMapApp({ config, hub, store, now = Date.now }) {
+export function createMapApp({ config, hub, store, auth = null, owned = null, now = Date.now }) {
   const app = express();
   app.disable("x-powered-by");
   app.set("etag", false);
@@ -57,12 +57,47 @@ export function createMapApp({ config, hub, store, now = Date.now }) {
 
   app.use((req, res, next) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
-    if (req.method !== "GET" && req.method !== "HEAD") {
+    // Read-only, with one exception: signing out (a POST that must carry the CSRF token).
+    const signOut = req.method === "POST" && req.path === "/auth/logout" && Boolean(auth);
+    if (req.method !== "GET" && req.method !== "HEAD" && !signOut) {
       res.setHeader("allow", "GET, HEAD");
       return res.status(405).json({ error: "read-only" });
     }
     return next();
   });
+
+  // ---- Sign in with Steam (optional: only when the service is configured for it) -----------
+  const loginLimit = createRateLimiter({ windowMs: 60_000, max: 20, now });
+  const ownedLimit = createRateLimiter({ windowMs: 60_000, max: 12, now });
+  const noStore = (res) => { res.setHeader("cache-control", "private, no-store"); res.setHeader("vary", "Cookie"); };
+  if (auth) {
+    app.get("/auth/steam/login", (req, res) => {
+      noStore(res);
+      if (!loginLimit(clientIp(req, config.clientIpHeader))) return res.status(429).type("text/plain").send("Slow down.");
+      const { location, setCookie } = auth.beginLogin();
+      res.setHeader("set-cookie", setCookie);
+      return res.redirect(302, location);
+    });
+    app.get("/auth/steam/return", async (req, res) => {
+      noStore(res);
+      if (!loginLimit(clientIp(req, config.clientIpHeader))) return res.status(429).type("text/plain").send("Slow down.");
+      try {
+        const { setCookie } = await auth.finishLogin(req);
+        res.setHeader("set-cookie", setCookie);
+        return res.redirect(302, "/?signin=ok");
+      } catch {
+        // No detail to the visitor: which check failed is not theirs to probe.
+        res.setHeader("set-cookie", auth.clearCookies());
+        return res.redirect(302, "/?signin=failed");
+      }
+    });
+    app.post("/auth/logout", (req, res) => {
+      noStore(res);
+      if (!auth.allowsLogout(req, auth.session(req))) return res.status(403).json({ error: "refused" });
+      res.setHeader("set-cookie", auth.clearCookies());
+      return res.json({ ok: true });
+    });
+  }
 
   app.get("/healthz", (_req, res) => {
     res.setHeader("cache-control", "no-store");
@@ -132,6 +167,31 @@ export function createMapApp({ config, hub, store, now = Date.now }) {
   });
 
   api.get("/status", (_req, res) => res.json(hub.status()));
+
+  // Who is looking. Never carries the id or the hash; the CSRF token is for sign-out only.
+  api.get("/me", (req, res) => {
+    noStore(res);
+    if (!auth || !owned) return res.json({ enabled: false, signedIn: false });
+    const s = auth.session(req);
+    return res.json(s ? { enabled: true, signedIn: true, csrf: s.csrf } : { enabled: true, signedIn: false });
+  });
+
+  // The signed-in player's own bases and vehicles. The hash comes only from the
+  // signed cookie, never from the request.
+  api.get("/owned", async (req, res) => {
+    noStore(res);
+    const s = auth && owned ? auth.session(req) : null;
+    if (!s) return res.status(401).json({ error: "sign in first" });
+    if (!ownedLimit(s.accountHash)) {
+      res.setHeader("retry-after", "30");
+      return res.status(429).json({ error: "slow down" });
+    }
+    try {
+      return res.json(await owned.get(s.accountHash));
+    } catch {
+      return res.status(503).json({ error: "Your places could not be fetched just now." });
+    }
+  });
 
   api.get("/stream", (req, res) => {
     const key = validMapKey(req.query.map);

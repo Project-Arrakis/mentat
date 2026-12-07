@@ -21,7 +21,8 @@ Privacy is built in, not filtered at the last moment:
 - **Players and vehicles are off by default.** They show where people are, and so where their bases are. Turn them on only by naming them in `MENTAT_MAP_PUBLIC_KINDS`, and only if your community agrees.
 - **Actor routes are never called.** The service does not use the Console route that returns players, bases, storage or vehicles. Static rows are copied field by field.
 - **Use a key without `players:read`.** Then the Console's realtime stream cannot send players, whatever this service is set to. **Be aware:** in the Console today, `maps:read` also covers `/api/map/players`, `/api/map/bases` and `/api/map/storage`, so a leaked key could read those routes. This service never calls them, but the key can. Until the Console splits the world-data routes (`/api/map/poi`, `/spice`, `/overlays`) into their own narrower action, keep the key file `0400`, owned by the service user, and rotate it if the host is ever suspect.
-- **GET and HEAD only**, strict CSP (no inline script or style), per-address stream limits and a global cap.
+- **Signed-in players see only their own places** (see "Sign-in" below). The public layer never changes.
+- **GET and HEAD only** (one exception: signing out), strict CSP (no inline script or style), per-address stream limits and a global cap.
 
 ## Set up
 
@@ -51,6 +52,24 @@ The service reaches the Console over the private network. Plain `http` to the Co
 | `MENTAT_MAP_HOME_URL` | none | https address of the "back to home" link |
 | `MENTAT_MAP_FEED_URL` / `MENTAT_MAP_FEED_TOKEN_FILE` | none | optional second source, see below |
 | `MENTAT_MAP_FEED_KINDS` | `field,ship` | which feed kinds are accepted |
+| `MENTAT_MAP_PUBLIC_URL` / `MENTAT_MAP_SESSION_SECRET_FILE` / `MENTAT_MAP_OWNED_KEY_FILE` | none | optional Steam sign-in, all three together, see "Sign-in" below |
+| `MENTAT_MAP_SESSION_HOURS` | `12` | how long a sign-in lasts (1 to 168) |
+
+## Sign-in: your own bases and vehicles
+
+Optional. Off unless all three settings are present. The public map stays anonymous; a signed-in player additionally sees their own bases (squares) and vehicles (diamonds), nobody else's.
+
+How it works:
+
+1. **Sign in with Steam** sends the visitor to Steam's own OpenID page. Steam sends them back with signed fields; this service asks Steam to confirm them (`check_authentication`), checks the address, the nonce (fresh, used once) and that the login was started from the same browser (a signed, short-lived state cookie).
+2. The 17-digit id is hashed (SHA-256) at once and dropped. The session is one signed, `HttpOnly`, `SameSite=Lax` cookie holding the hash, a random CSRF token and an expiry. No profile name, avatar or friend data is read or kept.
+3. The page asks `/api/map/owned`. The service takes the hash **from the cookie only** (a hash in the query, header or body is ignored), asks the Console `GET /api/map/owned?accountHash=` with its **own key** (`ownedmap:read`, a different key from the public one), and answers only that session: positions and names of rank-1 owned bases and vehicles, copied field by field. Nothing is stored on disk or logged; answers are cached in memory for 20 seconds.
+4. **Sign out** is the one POST this service accepts. It needs the CSRF token (header `x-kynes-csrf`) and this site's own `Origin`.
+
+Settings: `MENTAT_MAP_PUBLIC_URL` is the bare https address of the public page (Steam sends the visitor back there); `MENTAT_MAP_SESSION_SECRET_FILE` holds one random secret of 32 or more characters (`openssl rand -base64 48 | tr -d '
+' > secret; chmod 0400`); `MENTAT_MAP_OWNED_KEY_FILE` holds a Console key whose only scope is `ownedmap:read`. The service refuses to start if the owned key equals the public key. Rotating the secret signs everyone out.
+
+The Console route comes from the Console change that adds `ownedmap:read` (not part of `maps:read`, so the public key never gains it). Create the key in the Console's API-key screen with that one scope.
 
 ## Deploy runbook (operator; run on the hosts, nothing here is run for you)
 

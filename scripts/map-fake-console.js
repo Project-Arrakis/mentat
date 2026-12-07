@@ -10,6 +10,7 @@
 // Everything here is invented; nothing is read from any game.
 
 import http from "node:http";
+import { createHash } from "node:crypto";
 import { sectorForWorldPoint } from "../src/map/web/js/place.js";
 
 const BOUNDS = {
@@ -134,20 +135,42 @@ export function feedSnap(at = Date.now()) {
   return { t: at, objects };
 }
 
-export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", host = "127.0.0.1", tickMs = 200 } = {}) {
+// Invented accounts for the sign-in tests: SteamID64 -> its own bases and vehicles.
+export const FAKE_OWNED = {
+  "76561190000000001": [
+    { kind: "base", id: "b1", name: "Fake Base One", map: "HaggaBasin", x: -120000, y: 40000, z: 100 },
+    { kind: "vehicle", id: "v1", name: "Fake Ornithopter", map: "HaggaBasin", x: -118000, y: 41000, z: 300 }
+  ],
+  "76561190000000002": [
+    { kind: "base", id: "b2", name: "Someone Else's Base", map: "DeepDesert", x: 5000, y: 5000, z: 0 }
+  ]
+};
+export const sha256Hex = (s) => createHash("sha256").update(String(s)).digest("hex");
+
+export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", ownedKey = "dak_11111111_fakeowned", host = "127.0.0.1", tickMs = 200 } = {}) {
   const world = makeWorld();
   const r = rng(7);
   const sources = Object.values(BOUNDS).map((b, index) => ({ map: b.realtime, partition: index + 1, ready: true, n: 0 }));
   const sourceIndex = (map) => Object.keys(BOUNDS).indexOf(map);
   const snap = () => ({ gen: 1, t: Date.now(), sources, objects: world.map((o) => ({ i: o.i, k: o.k, c: o.c, s: sourceIndex(o.map), x: o.x, y: o.y, z: o.z })) });
   const clients = new Set();
-  const state = { down: false, rejectKey: false };
+  const state = { down: false, rejectKey: false, ownedAsks: [] };
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
-    if (req.headers.authorization !== `Bearer ${key}` || state.rejectKey) {
+    // Like the real Console: the owned route takes only the owned key, and that key takes nothing else.
+    const wantKey = url.pathname === "/api/map/owned" ? ownedKey : key;
+    if (req.headers.authorization !== `Bearer ${wantKey}` || state.rejectKey) {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end('{"error":"unauthorized"}');
+    }
+    if (url.pathname === "/api/map/owned") {
+      state.ownedAsks.push(url.searchParams.get("accountHash"));
+      const hash = String(url.searchParams.get("accountHash") || "");
+      if (!/^[0-9a-f]{64}$/.test(hash)) { res.writeHead(400, { "content-type": "application/json" }); return res.end('{"error":"bad hash"}'); }
+      const id = Object.keys(FAKE_OWNED).find((s) => sha256Hex(s) === hash);
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(id ? { found: true, points: FAKE_OWNED[id] } : { found: false, points: [] }));
     }
     const map = url.searchParams.get("map") || "HaggaBasin";
     if (url.pathname === "/api/map/poi") {
@@ -195,6 +218,7 @@ export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", host 
   return new Promise((resolve) => server.listen(port, host, () => resolve({
     url: `http://${host}:${server.address().port}`,
     key,
+    ownedKey,
     state,
     world,
     close() { clearInterval(timer); for (const c of clients) c.end(); server.closeAllConnections?.(); return new Promise((done) => server.close(done)); }
@@ -204,5 +228,5 @@ export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", host 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
   const fake = await startFakeConsole({ port: Number(arg("port", 8088)), key: arg("key", "dak_00000000_fake") });
-  console.log(`fake console on ${fake.url}  (key ${fake.key})`);
+  console.log(`fake console on ${fake.url}  (key ${fake.key}, owned key ${fake.ownedKey})`);
 }

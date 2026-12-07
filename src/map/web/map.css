@@ -171,3 +171,7 @@ dialog li { margin: 6px 0; }
   .pill.live::before, .chron-list li.fresh { animation: none; }
   .panel { transition: none; }
 }
+
+.auth { display: inline-flex; align-items: center; gap: 6px; }
+.auth[hidden], .auth [hidden] { display: none; }
+#signin { text-decoration: none; color: inherit; font-size: 12px; }

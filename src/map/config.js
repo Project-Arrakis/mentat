@@ -132,6 +132,25 @@ export function parseHomeUrl(value) {
   return url.href;
 }
 
+// Optional sign-in (Steam) and the private "your bases and vehicles" layer. All three
+// settings together switch it on; any one alone is a configuration mistake.
+export function readSecret(file, readFile = readFileSync) {
+  let text;
+  try { text = String(readFile(file, "utf8")).trim(); } catch { throw new MapConfigError("MENTAT_MAP_SESSION_SECRET_FILE could not be read."); }
+  if (!/^[A-Za-z0-9._~+/=-]{32,256}$/.test(text)) throw new MapConfigError("MENTAT_MAP_SESSION_SECRET_FILE must hold one secret of 32 to 256 URL-safe characters.");
+  return text;
+}
+
+export function parsePublicUrl(value) {
+  let url;
+  try { url = new URL(String(value || "")); } catch { throw new MapConfigError("MENTAT_MAP_PUBLIC_URL must be an absolute https address, such as https://kynes.example.org."); }
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new MapConfigError("MENTAT_MAP_PUBLIC_URL must be the bare https origin of the public page (http only for localhost).");
+  }
+  return url.origin;
+}
+
 export function loadMapConfig(env = process.env, { readFile = readFileSync } = {}) {
   const consoleUrl = parseConsoleUrl(env.MENTAT_MAP_CONSOLE_URL);
   const apiKey = readApiKey(env.MENTAT_MAP_API_KEY_FILE, readFile);
@@ -151,7 +170,22 @@ export function loadMapConfig(env = process.env, { readFile = readFileSync } = {
       kinds: list(env.MENTAT_MAP_FEED_KINDS, FEED_KINDS, FEED_KINDS, "MENTAT_MAP_FEED_KINDS")
     };
   }
+  // Optional second Console key (ownedmap:read only), the session secret and the public address.
+  const signInSet = [env.MENTAT_MAP_PUBLIC_URL, env.MENTAT_MAP_SESSION_SECRET_FILE, env.MENTAT_MAP_OWNED_KEY_FILE].map((v) => String(v || "").trim());
+  let signIn = null;
+  if (signInSet.some(Boolean)) {
+    if (!signInSet.every(Boolean)) throw new MapConfigError("Sign-in needs MENTAT_MAP_PUBLIC_URL, MENTAT_MAP_SESSION_SECRET_FILE and MENTAT_MAP_OWNED_KEY_FILE together.");
+    const ownedKey = readApiKey(signInSet[2], readFile);
+    if (ownedKey === apiKey) throw new MapConfigError("MENTAT_MAP_OWNED_KEY_FILE must hold a different key from MENTAT_MAP_API_KEY_FILE (the public key must never gain the owned route).");
+    signIn = {
+      publicUrl: parsePublicUrl(signInSet[0]),
+      secret: readSecret(signInSet[1], readFile),
+      ownedKey,
+      sessionHours: int(env.MENTAT_MAP_SESSION_HOURS, 12, { min: 1, max: 168, name: "MENTAT_MAP_SESSION_HOURS" })
+    };
+  }
   return {
+    signIn,
     feed,
     host,
     port: int(env.MENTAT_MAP_PORT, 3102, { min: 1, max: 65535, name: "MENTAT_MAP_PORT" }),

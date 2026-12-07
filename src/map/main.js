@@ -8,6 +8,8 @@ import { createFeedSource } from "./feedSource.js";
 import { createRealtimeHub } from "./realtimeHub.js";
 import { createStaticStore, createPlacesLoader } from "./staticStore.js";
 import { createMapApp } from "./server.js";
+import { createAuth } from "./auth.js";
+import { createOwnedSource } from "./ownedSource.js";
 import { logInfo, logError } from "../logger.js";
 
 let config;
@@ -30,10 +32,15 @@ const store = createStaticStore({
   client, publicTypes: config.publicTypes, chronicle: hub.chronicle, announce: hub.announce, log,
   places: createPlacesLoader(config.placesFile, { log })
 });
-const app = createMapApp({ config, hub, store });
+// Sign-in is off unless all three settings are present (see docs/map.md "Sign-in").
+const auth = config.signIn ? createAuth({ publicUrl: config.signIn.publicUrl, secret: config.signIn.secret, ttlMs: config.signIn.sessionHours * 3_600_000 }) : null;
+const owned = config.signIn
+  ? createOwnedSource({ client: createConsoleClient({ baseUrl: config.consoleUrl, apiKey: config.signIn.ownedKey }) })
+  : null;
+const app = createMapApp({ config, hub, store, auth, owned });
 
 const server = app.listen(config.port, config.host, () => {
-  logInfo("map.listening", { host: config.host, port: config.port, kinds: config.publicKinds, feed: Boolean(config.feed), assets: Boolean(config.assetsDir) });
+  logInfo("map.listening", { host: config.host, port: config.port, kinds: config.publicKinds, feed: Boolean(config.feed), signIn: Boolean(config.signIn), assets: Boolean(config.assetsDir) });
 });
 hub.start();
 const feedSource = config.feed

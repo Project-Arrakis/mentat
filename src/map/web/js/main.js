@@ -18,7 +18,7 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage
 const view = {
   skin: lsGet("arrakisSurvey.skin") === "thumper" ? "thumper" : "survey",
   layers: { cats: { npc: false, civilian: false, vehicle: false, player: false }, subs: {}, grid: true, trails: true, rings: true, labels: true, iceShelf: true },
-  focus: null, tokens: [], query: "", selectedUid: null, hoverUid: null, followUid: null, origin: null,
+  mine: [], focus: null, tokens: [], query: "", selectedUid: null, hoverUid: null, followUid: null, origin: null,
   reduced: motion.matches, selectedWorld: null, selectedItem: null
 };
 motion.addEventListener?.("change", () => { view.reduced = motion.matches; dirty = true; });
@@ -320,6 +320,47 @@ function resize() {
   lastScaleZoom = 0; dirty = true;
 }
 
+// ---- sign-in: the player's own bases and vehicles (private; only when the server offers it) ------
+let csrf = "";
+let mineTimer = null;
+async function loadMine() {
+  try {
+    const r = await fetch("/api/map/owned", { cache: "no-store", credentials: "same-origin" });
+    if (r.status === 401) { setSignedOut(); return; }
+    if (!r.ok) return;
+    const body = await r.json();
+    view.mine = Array.isArray(body.points) ? body.points : [];
+    const n = view.mine.length;
+    $("signout").textContent = n ? `Sign out · ${n} place${n === 1 ? "" : "s"}` : "Sign out";
+    dirty = true;
+  } catch { /* try again on the next tick */ }
+}
+function setSignedOut() {
+  view.mine = []; csrf = ""; clearInterval(mineTimer); mineTimer = null;
+  $("signin").hidden = false; $("signout").hidden = true; dirty = true;
+}
+async function initSignIn() {
+  const q = new URLSearchParams(location.search);
+  if (q.has("signin")) {
+    const failed = q.get("signin") === "failed";
+    history.replaceState(null, "", location.pathname + location.hash);
+    setTimeout(() => app.toast(failed ? "Steam sign-in did not complete. Nothing was saved." : "Signed in. Your own bases and vehicles are marked."), 600);
+  }
+  let me;
+  try { me = await (await fetch("/api/map/me", { cache: "no-store", credentials: "same-origin" })).json(); } catch { return; }
+  if (!me.enabled) return;
+  $("auth").hidden = false;
+  if (!me.signedIn) { setSignedOut(); return; }
+  csrf = me.csrf;
+  $("signin").hidden = true; $("signout").hidden = false; $("signout").textContent = "Sign out";
+  await loadMine();
+  mineTimer = setInterval(loadMine, 60000);
+}
+$("signout").addEventListener("click", async () => {
+  try { await fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-kynes-csrf": csrf } }); } catch { /* sign out locally anyway */ }
+  setSignedOut(); app.toast("Signed out.");
+});
+
 // ---- boot -------------------------------------------------------------------------------------------------------------
 async function boot() {
   try { await store.loadConfig(); } catch {
@@ -358,6 +399,7 @@ async function boot() {
   setInterval(() => { panels.refreshDock(); panels.refreshChronicle(false); updateCompass(); }, 1000);
 
   requestAnimationFrame(frame);
+  initSignIn();
   await switchMap(start, { keepView: keep });
   if (keep) { cam.cx = hs.x; cam.cy = hs.y; }
 }

@@ -178,6 +178,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     drawn = [];
     drawStatic(S, perf, storms, reduced);
     drawLive(objects, S, perf, wall, storms, reduced);
+    drawMine(S);
     drawEruptions(S, perf, reduced);
     drawSelection(S, perf, objects, wall, reduced);
     drawOrigin(S);
@@ -507,6 +508,27 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     for (const p of rings) {
       ctx.strokeStyle = `${S.ripple}${(reduced ? 0.5 : (1 - p) * 0.6).toFixed(3)})`;
       ctx.beginPath(); ctx.arc(sx, sy, 8 + p * maxR, 0, TAU); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // The signed-in player's own bases (square) and vehicles (diamond). Private: it is
+  // never part of the public data and is not searchable or shared in a link.
+  function drawMine(S) {
+    const mine = view.mine;
+    if (!mine?.length || !store.s.mapKey) return;
+    ctx.save();
+    ctx.lineWidth = 2; ctx.strokeStyle = S.ink; ctx.fillStyle = S.accent;
+    const boxes = [];
+    for (const p of mine) {
+      if (p.map !== store.s.mapKey) continue;
+      const [sx, sy] = cam.toScreen(p.x, p.y);
+      if (sx < -40 || sy < -40 || sx > cam.w + 40 || sy > cam.h + 40) continue;
+      ctx.beginPath();
+      if (p.kind === "base") ctx.rect(sx - 7, sy - 7, 14, 14);
+      else { ctx.moveTo(sx, sy - 9); ctx.lineTo(sx + 8, sy); ctx.lineTo(sx, sy + 9); ctx.lineTo(sx - 8, sy); ctx.closePath(); }
+      ctx.fill(); ctx.stroke();
+      if (view.layers.labels && p.name) label(p.name, sx, sy + 16, S, boxes);
     }
     ctx.restore();
   }
