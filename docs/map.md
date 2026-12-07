@@ -38,7 +38,8 @@ The service reaches the Console over the private network. Plain `http` to the Co
 | Variable | Default | Meaning |
 |---|---|---|
 | `MENTAT_MAP_CONSOLE_URL` | required | Console address, no path |
-| `MENTAT_MAP_API_KEY_FILE` | required | file holding the `dak_` key |
+| `MENTAT_MAP_API_KEY_FILE` | required | file holding the `dak_` key (plain, or `.age` encrypted, see 2b) |
+| `MENTAT_MAP_AGE_IDENTITY_FILE` / `MENTAT_MAP_AGE_BIN` | none / `/usr/bin/age` | the service's own age identity (mode 0400, not beside the encrypted files) and the `age` program, used for any `.age` secret file |
 | `MENTAT_MAP_HOST` / `MENTAT_MAP_PORT` | `127.0.0.1` / `3102` | where it listens |
 | `MENTAT_MAP_ASSETS_DIR` | none | folder filled by `sync-map-assets.sh`; without it the maps draw without art |
 | `MENTAT_MAP_PLACES_FILE` | none | optional JSON of extra fixed places (same fields as the Console's rows) |
@@ -122,6 +123,16 @@ curl -s http://<ACP_BOT_IP>:3102/healthz        # {"ok":true}
 ```
 
 Firewall port 3102 on acp-bot so **only the Proxmox host** can reach it (for example `ufw allow from 192.168.68.127 to any port 3102 proto tcp`).
+
+**2b. Keys encrypted with age instead of plain files (the same pattern as the collector; optional but preferred).** Any secret file whose name ends in `.age` (the Console key, the owned key, the session secret) is decrypted once at start with `/usr/bin/age` and the service's own identity, and held in memory only: it is never written out or put in an environment variable. Set it up like this:
+
+```
+apt-get install -y age                                             # gives /usr/bin/age
+install -d -o mentat-map -g mentat-map -m 0700 /var/lib/mentat-map/id
+sudo -u mentat-map sh -c 'umask 077; age-keygen -o /var/lib/mentat-map/id/identity'   # prints the public line (age1...)
+```
+
+On the operator's PC, encrypt the pasted key to that public line (`age -r age1... -o api.key.age`, with the key typed at a hidden prompt, so only ciphertext leaves the PC), copy only the `.age` file to `/etc/mentat-map/api.key.age` (owner root, group mentat-map, mode 0440), and set `MENTAT_MAP_API_KEY_FILE=/etc/mentat-map/api.key.age` and `MENTAT_MAP_AGE_IDENTITY_FILE=/var/lib/mentat-map/id/identity` in the env file. The service refuses to start if the identity is readable by anyone but its owner, if it sits in the same folder as an encrypted secret, if `MENTAT_MAP_AGE_BIN` (default `/usr/bin/age`) is not an absolute path, or if decryption fails. To rotate a key, encrypt the new one to the same public line, replace the `.age` file (keep the old as `.old`), and restart. Never reuse another service's identity and never join another service's group.
 
 **3. Sign-in (optional)**, once the Console carries `ownedmap:read`: create a second Console key with only that scope, then on acp-bot add `/etc/mentat-map/owned.key` (0400, owner mentat-map) and a session secret `/etc/mentat-map/session.secret` (0400), and add these lines to the env file, then `systemctl restart mentat-map`:
 
