@@ -13,7 +13,7 @@
 
 <header class="bar" id="bar">
   <a class="home" id="home" href="#" hidden>&larr; Home</a>
-  <h1 class="brand"><span class="sigil" aria-hidden="true"></span>Kynes<span class="brand-sub">the Planetologist's Table</span></h1>
+  <h1 class="brand"><span class="sigil" aria-hidden="true"></span><span class="brand-name">Kynes</span><span class="brand-sub">the Planetologist's Table</span></h1>
   <div class="tabs" id="tabs" role="tablist" aria-label="Map"></div>
   <div class="bar-end">
     <span class="auth" id="auth" hidden>
@@ -30,10 +30,16 @@
 </header>
 
 <aside class="panel atlas" id="atlas" aria-label="Atlas">
+  <div class="sheet-head">
+    <button type="button" class="handle" id="atlas-handle" aria-label="Show more or less of the Atlas" aria-expanded="false"><i aria-hidden="true"></i></button>
+    <span class="sheet-title">Atlas</span>
+    <button type="button" class="sheet-close" data-close="atlas" aria-label="Close the Atlas">&times;</button>
+  </div>
   <div class="search">
     <label class="sr" for="q">Search places, resources and creatures</label>
-    <input id="q" type="search" placeholder="Find: testing station, cave, copper, worm…" autocomplete="off" spellcheck="false">
-    <kbd class="slash" aria-hidden="true">/</kbd>
+    <input id="q" type="search" placeholder="Find a place, resource or creature…" autocomplete="off" spellcheck="false">
+    <button type="button" class="q-clear" id="q-clear" aria-label="Clear the search" hidden>&times;</button>
+    <kbd class="slash" id="q-slash" aria-hidden="true">/</kbd>
   </div>
   <div class="chips" id="chips" role="group" aria-label="Quick finds"></div>
   <div class="results-head"><span id="results-title">Nearest to the centre of your view</span><button type="button" class="link" id="clear-focus" hidden>Clear</button></div>
@@ -45,50 +51,92 @@
   </details>
 </aside>
 
-<aside class="panel dossier" id="dossier" aria-label="Dossier" hidden></aside>
+<div class="rail" id="rail">
+  <aside class="panel dossier" id="dossier" aria-label="Dossier" hidden></aside>
 
-<aside class="panel chron" id="chron" aria-label="The Mentat's Chronicle">
-  <h2>The Chronicle</h2>
-  <ol id="chron-list" class="chron-list" aria-live="polite"></ol>
-  <p class="muted" id="chron-empty">Nothing has stirred since the table was lit.</p>
-</aside>
+  <aside class="panel chron collapsed" id="chron" aria-label="The Mentat's Chronicle">
+    <div class="sheet-head">
+      <span class="grab" aria-hidden="true"><i></i></span>
+      <span class="sheet-title">The Chronicle</span>
+      <button type="button" class="sheet-close" data-close="chron" aria-label="Close the Chronicle">&times;</button>
+    </div>
+    <h2 class="chron-head"><button type="button" id="chron-toggle" aria-expanded="false" aria-controls="chron-body"><span class="chron-title">The Chronicle</span><span class="chron-latest" id="chron-latest"></span><span class="chev" aria-hidden="true"></span></button></h2>
+    <div class="chron-body" id="chron-body">
+      <ol id="chron-list" class="chron-list" aria-live="polite"></ol>
+      <p class="muted" id="chron-empty">Nothing has stirred since the table was lit.</p>
+    </div>
+  </aside>
+</div>
 
 <div class="hud" id="hud">
   <div class="compass" id="compass" title="North is up. The arrow shows the way the nearest storm drifts."></div>
-  <div class="readout" id="readout" aria-live="off">—</div>
-  <div class="scale" id="scale"><i id="scale-bar"></i><span id="scale-label"></span></div>
+  <div class="hud-main">
+    <div class="zoomctl" role="group" aria-label="Zoom">
+      <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>
+      <button type="button" id="zoom-fit" class="fit" aria-label="Fit the whole map" title="Fit the whole map (0)">Fit</button>
+    </div>
+    <div class="scale" id="scale"><i id="scale-bar"></i><span id="scale-label"></span></div>
+    <div class="readout" id="readout" aria-live="off">—</div>
+  </div>
+</div>
+
+<div class="hint" id="hint" role="note" hidden>
+  <p><b>First time here?</b> Drag the map to move it and scroll or pinch to zoom. Find places and creatures with the Atlas search.</p>
+  <div class="hint-actions"><button type="button" class="btn" id="hint-help">How it works</button><button type="button" class="btn primary" id="hint-ok">Got it</button></div>
 </div>
 
 <footer class="dock" id="dock">
-  <button type="button" id="live-btn" class="live on" title="Return to the present (L)">LIVE</button>
-  <button type="button" id="play-btn" class="btn" title="Replay at 30× speed" aria-label="Replay">▶</button>
-  <div class="scrub">
-    <label class="sr" for="scrub">Prescience: scrub through the recorded past</label>
-    <input id="scrub" type="range" min="0" max="1000" step="1" value="1000">
-    <div class="scrub-ticks"><span id="scrub-from">—</span><span id="scrub-now">now</span></div>
+  <div class="dock-time">
+    <button type="button" id="live-btn" class="live on" title="Return to the present (L)">LIVE</button>
+    <button type="button" id="play-btn" class="btn" title="Replay at 30× speed" aria-label="Replay">▶</button>
+    <div class="scrub">
+      <label class="sr" for="scrub">Prescience: scrub through the recorded past</label>
+      <input id="scrub" type="range" min="0" max="1000" step="1" value="1000">
+      <div class="scrub-ticks"><span id="scrub-from">—</span><span id="scrub-now">now</span></div>
+    </div>
+    <div class="future" id="future" title="Counting down to the next Coriolis storm"></div>
   </div>
-  <div class="future" id="future" title="Counting down to the next Coriolis storm"></div>
+  <div class="mobile-nav" id="mobile-nav">
+    <button type="button" data-sheet="atlas" aria-expanded="false">Atlas</button>
+    <button type="button" data-sheet="chron" aria-expanded="false">Chronicle</button>
+  </div>
 </footer>
 
 <div class="tip" id="tip" role="tooltip" hidden></div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<div class="mobile-nav" id="mobile-nav">
-  <button type="button" data-sheet="atlas">Atlas</button>
-  <button type="button" data-sheet="chron">Chronicle</button>
-</div>
-
-<dialog id="help" aria-label="Help">
-  <h2>How to read the table</h2>
-  <ul>
-    <li><b>Find</b> anything with the search box or the quick chips. Matches light up; the rest fall back.</li>
-    <li><b>Click</b> a place or creature to open its dossier. Pick one from the list and the camera flies there.</li>
-    <li><b>Prescience</b> (bottom) scrubs back through what the server has recorded of worms and storms. <b>LIVE</b> returns to now.</li>
-    <li><b>Right-click</b> (or long-press) to set an origin; distances and bearings are then measured from it.</li>
-    <li><b>Keys:</b> arrows pan · + / − zoom · 0 fit · / search · S swap instrument · L live · Esc close.</li>
-  </ul>
-  <p class="muted">Unofficial community tool, not affiliated with Funcom. Storm and worm radii are visual aids; the game does not report them. History is kept in memory and resets when the service restarts.</p>
-  <form method="dialog"><button class="btn">Close</button></form>
+<dialog id="help" aria-labelledby="help-title">
+  <div class="dlg-head">
+    <h2 id="help-title">How to read the table</h2>
+    <form method="dialog"><button class="dlg-x" aria-label="Close help">&times;</button></form>
+  </div>
+  <div class="dlg-body">
+    <h3>Look around</h3>
+    <ul>
+      <li><b>Drag</b> to move the map. <b>Scroll</b> or <b>pinch</b> to zoom. Use the + and &minus; buttons if you prefer.</li>
+      <li><b>Click</b> a place or creature to open its dossier. Pick one from the Atlas list and the camera flies there.</li>
+      <li><b>Right-click</b> (or long-press) to set an origin. Distances and bearings are then measured from it.</li>
+    </ul>
+    <h3>Find things</h3>
+    <ul>
+      <li>Type in the search box or press a quick chip. Matches light up; the rest fall back.</li>
+      <li><b>Prescience</b> (the bar at the bottom) scrubs back through what the server has recorded of worms and storms. <b>LIVE</b> returns to now.</li>
+    </ul>
+    <h3>Keys</h3>
+    <dl class="keys">
+      <div><dt><kbd>&larr;</kbd><kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&rarr;</kbd></dt><dd>Pan</dd></div>
+      <div><dt><kbd>+</kbd><kbd>&minus;</kbd></dt><dd>Zoom</dd></div>
+      <div><dt><kbd>0</kbd></dt><dd>Fit the whole map</dd></div>
+      <div><dt><kbd>/</kbd></dt><dd>Search</dd></div>
+      <div><dt><kbd>S</kbd></dt><dd>Swap instrument</dd></div>
+      <div><dt><kbd>L</kbd></dt><dd>Back to live</dd></div>
+      <div><dt><kbd>[</kbd><kbd>]</kbd></dt><dd>Previous or next map</dd></div>
+      <div><dt><kbd>Esc</kbd></dt><dd>Close or clear</dd></div>
+    </dl>
+    <p class="muted fine">Unofficial community tool, not affiliated with Funcom. Storm and worm radii are visual aids; the game does not report them. History is kept in memory and resets when the service restarts.</p>
+  </div>
+  <form method="dialog" class="dlg-foot"><button class="btn primary big">Close</button></form>
 </dialog>
 
 <noscript><p class="noscript">The survey table needs JavaScript.</p></noscript>

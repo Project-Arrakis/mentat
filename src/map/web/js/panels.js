@@ -56,6 +56,12 @@ export function createPanels(app) {
     const w = compassWord(def().bounds, x, y);
     return w ? `${w} ${def().label}` : `centre of ${def().label}`;
   }
+  // A very short place for list rows: the sector on the Deep Desert, a compass point elsewhere.
+  const SHORT = { "north-west": "NW", north: "N", "north-east": "NE", west: "W", east: "E", "south-west": "SW", south: "S", "south-east": "SE" };
+  function whereShort(item, x, y) {
+    if (def()?.grid) { const sec = item?.sector || sectorForWorldPoint(x, y); if (sec) return sec; }
+    return SHORT[compassWord(def().bounds, x, y)] || "centre";
+  }
   const refPoint = () => view.origin || { x: cam.cx, y: cam.cy };
 
   function iconEl(item, big) {
@@ -104,14 +110,23 @@ export function createPanels(app) {
     pool.forEach((c) => { c.d = Math.hypot(c.x - ref.x, c.y - ref.y); });
     pool.sort((a, b) => a.d - b.d);
     $("results-title").textContent = `${searching ? `${pool.length} found` : "Destinations"} · nearest to ${view.origin ? "your origin" : "the centre of your view"}`;
-    const rows = pool.slice(0, 80).map((c) => h("li", {}, h("button", { type: "button", onclick: () => app.selectItem(c.item, { fly: true }) },
+    const rows = pool.slice(0, 80).map((c) => h("li", {}, h("button", { type: "button", title: `${c.item.title}, ${c.item.kind}, ${where(c.item, c.x, c.y)}`, onclick: () => app.selectItem(c.item, { fly: true }) },
       iconEl(c.item),
-      h("span", {}, h("span", { class: "t" }, c.item.title), h("span", { class: "s" }, `${c.item.kind} · ${where(c.item, c.x, c.y)}`)),
+      h("span", { class: "txt" }, h("span", { class: "t" }, c.item.title), h("span", { class: "s" }, `${c.item.kind} · ${whereShort(c.item, c.x, c.y)}`)),
       h("span", { class: "d" }, `${fmtDist(c.d)} ${bearing(c.x - ref.x, c.y - ref.y)}`))));
     if (pool.length > 80) rows.push(h("li", { class: "more" }, `+${pool.length - 80} more. Zoom in or narrow the search.`));
     if (!pool.length) rows.push(h("li", { class: "more" }, searching ? "Nothing matches. The server may not have recorded it yet." : "No destinations recorded for this map yet."));
     $("results").replaceChildren(...rows);
+    updateFade();
   }
+
+  // A soft fade at the foot of the list while more rows wait below, so no row is cut off without a hint.
+  function updateFade() {
+    const el = $("results");
+    el.classList.toggle("more-below", el.scrollHeight - el.scrollTop - el.clientHeight > 6);
+  }
+  $("results").addEventListener("scroll", updateFade, { passive: true });
+  if (typeof ResizeObserver === "function") new ResizeObserver(updateFade).observe($("results"));
 
   // ---- layers & saved sets ------------------------------------------------------------
   function refreshLayers() {
@@ -186,6 +201,7 @@ export function createPanels(app) {
 
   function showDossier(item) {
     const box = $("dossier");
+    let showWorld = false;
     clearInterval(dossierTimer);
     if (!item) { box.hidden = true; document.body.classList.remove("sheet-dossier"); return; }
     const render = () => {
@@ -194,7 +210,6 @@ export function createPanels(app) {
       const info = CATEGORIES[item.cat];
       const dd = [];
       dd.push(h("dt", {}, "Where"), h("dd", {}, where(item, x, y)));
-      dd.push(h("dt", {}, "World"), h("dd", {}, `${Math.round(x)}, ${Math.round(y)}`));
       dd.push(h("dt", {}, "Metres"), h("dd", {}, `${Math.round(x / 100)}, ${Math.round(y / 100)}`));
       if (view.origin) { const dx = x - view.origin.x; const dy = y - view.origin.y; dd.push(h("dt", {}, "From origin"), h("dd", {}, `${fmtDist(Math.hypot(dx, dy))} ${bearing(dx, dy)}`)); }
       if (item.confidence) dd.push(h("dt", {}, "Position"), h("dd", {}, item.confidence));
@@ -213,14 +228,18 @@ export function createPanels(app) {
       const live = item.live;
       const nb = live ? null : nearby(item, x, y);
       const kids = [
+        h("div", { class: "grab", "aria-hidden": "true" }, h("i")),
         h("header", {}, iconEl(item, true), h("div", {}, h("div", { class: "kind" }, info.label), h("h3", {}, item.title)), h("button", { type: "button", class: "close", "aria-label": "Close dossier", onclick: () => app.select(null) }, "×")),
         h("dl", {}, dd),
+        // One main action, the rest quieter, and the raw world numbers behind a link: players think in sectors and metres.
         h("div", { class: "actions" },
           h("button", { type: "button", class: "btn primary", onclick: () => app.flyTo(x, y, item) }, "Fly to"),
-          live && h("button", { type: "button", class: "btn", "aria-pressed": view.followUid === item.uid ? "true" : "false", onclick: () => { app.follow(view.followUid === item.uid ? null : item); render(); } }, view.followUid === item.uid ? "Following" : "Follow"),
-          h("button", { type: "button", class: "btn", onclick: () => { app.setOrigin({ x, y }); render(); } }, "Set origin"),
-          h("button", { type: "button", class: "btn", onclick: () => app.copy(`${Math.round(x)}, ${Math.round(y)}`, "Coordinates copied") }, "Copy coords"),
-          h("button", { type: "button", class: "btn", onclick: () => app.copyLink() }, "Copy link"))
+          h("div", { class: "row" },
+            live && h("button", { type: "button", class: "btn", "aria-pressed": view.followUid === item.uid ? "true" : "false", onclick: () => { app.follow(view.followUid === item.uid ? null : item); render(); } }, view.followUid === item.uid ? "Following" : "Follow"),
+            h("button", { type: "button", class: "btn", onclick: () => { app.setOrigin({ x, y }); render(); } }, "Set origin"),
+            h("button", { type: "button", class: "btn", onclick: () => app.copyLink() }, "Copy link")),
+          h("button", { type: "button", class: "link", "aria-expanded": showWorld ? "true" : "false", onclick: () => { showWorld = !showWorld; render(); } }, showWorld ? "Hide world coordinates" : "Show world coordinates"),
+          showWorld && h("div", { class: "raw" }, h("span", {}, `World ${Math.round(x)}, ${Math.round(y)}`), h("button", { type: "button", class: "btn", onclick: () => app.copy(`${Math.round(x)}, ${Math.round(y)}`, "Coordinates copied") }, "Copy")))
       ];
       if (item.cat === "storm" || item.cat === "coriolis") kids.push(h("p", { class: "note" }, "Extent is approximate. The game does not report a storm's size."));
       if (item.cat === "worm") kids.push(h("p", { class: "note" }, "The ring is a visual aid for where the ground carries its passing, not a game-reported danger radius."));
@@ -244,6 +263,8 @@ export function createPanels(app) {
       h("button", { type: "button", onclick: () => { if (e.x || e.y) app.flyTo(e.x, e.y, null, { zoomBoost: 4 }); } }, h("time", {}, ago(Date.now() - e.t)), h("span", {}, e.text))));
     list.replaceChildren(...rows);
     $("chron-empty").hidden = rows.length > 0;
+    const top = s.chronicle[0];
+    $("chron-latest").textContent = top ? `${ago(Date.now() - top.t)} · ${top.text}` : "Quiet since the table was lit";
   }
 
   // ---- prescience dock -----------------------------------------------------------------------
@@ -302,5 +323,5 @@ export function createPanels(app) {
 
   function refreshAll() { refreshChips(); refreshResults(); refreshLayers(); refreshChronicle(false); refreshDock(); refreshStatus(); }
 
-  return { refreshAll, refreshChips, refreshResults, refreshLayers, refreshChronicle, refreshDock, refreshStatus, showDossier, applyDefaultSet, setLive, toggleFocus, clearFocus() { view.focus = null; $("clear-focus").hidden = true; refreshChips(); refreshResults(); app.invalidate(); } };
+  return { updateFade, refreshAll, refreshChips, refreshResults, refreshLayers, refreshChronicle, refreshDock, refreshStatus, showDossier, applyDefaultSet, setLive, toggleFocus, clearFocus() { view.focus = null; $("clear-focus").hidden = true; refreshChips(); refreshResults(); app.invalidate(); } };
 }

@@ -15,6 +15,7 @@ const motion = matchMedia("(prefers-reduced-motion: reduce)");
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage blocked */ } };
 
+const PHONE = matchMedia("(max-width: 900px)");
 const view = {
   skin: lsGet("arrakisSurvey.skin") === "thumper" ? "thumper" : "survey",
   layers: { cats: { npc: false, civilian: false, vehicle: false, player: false }, subs: {}, grid: true, trails: true, rings: true, labels: true, iceShelf: true },
@@ -53,7 +54,7 @@ const app = {
       const live = item.live ? store.s.live.get(item.id) : null;
       app.flyTo(live ? live.x : item.x, live ? live.y : item.y, item);
     }
-    if (window.innerWidth <= 900) { document.body.classList.remove("sheet-atlas", "sheet-chron"); }
+    if (PHONE.matches) closeSheets();
     dirty = true;
   },
   flyTo(x, y, item, { zoomBoost } = {}) {
@@ -101,7 +102,11 @@ function buildTabs() {
 }
 async function switchMap(key, { keepView = false } = {}) {
   const def = store.s.config.maps.find((m) => m.key === key) || store.s.config.maps[0];
-  for (const b of $("tabs").children) b.setAttribute("aria-selected", String(b.id === `tab-${def.key}`));
+  for (const b of $("tabs").children) {
+    const on = b.id === `tab-${def.key}`;
+    b.setAttribute("aria-selected", String(on));
+    if (on) $("tabs").scrollLeft = Math.max(0, b.offsetLeft - 12);
+  }
   view.selectedUid = null; view.followUid = null; panels?.showDossier(null);
   cam.setBounds(def.bounds);
   if (!keepView) cam.fit();
@@ -135,6 +140,7 @@ canvas.addEventListener("pointerdown", (e) => {
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) };
   }
   canvas.focus({ preventScroll: true });
+  hideHint();
 });
 
 canvas.addEventListener("pointermove", (e) => {
@@ -165,7 +171,8 @@ function endPointer(e) {
   canvas.classList.remove("dragging");
   if (wasClick) {
     const hit = renderer.pick(x, y);
-    if (hit) app.selectItem(hit.item); else if (view.selectedUid) app.select(null);
+    if (hit?.cluster) { app.flyTo(hit.x, hit.y, null, { zoomBoost: Math.max(cam.zoom / cam.fitZoom * 2.2, 2.6) }); hideHint(); }
+    else if (hit) app.selectItem(hit.item); else if (view.selectedUid) app.select(null);
   }
   drag = pointers.size === 1 ? { ...[...pointers.values()][0], sx: 0, sy: 0, moved: true } : null;
 }
@@ -189,13 +196,14 @@ function hover(x, y, e) {
   const b = store.s.mapDef?.bounds;
   const inside = b && wx >= b.minX && wx <= b.maxX && wy >= b.minY && wy <= b.maxY;
   const sector = store.s.mapDef?.grid ? sectorForWorldPoint(wx, wy) : null;
-  $("readout").textContent = inside ? `${sector ? `${sector} · ` : ""}${Math.round(wx)}, ${Math.round(wy)} · ${Math.round(wx / 100)} m, ${Math.round(wy / 100)} m` : "—";
+  $("readout").textContent = inside ? `${sector ? `${sector} · ` : ""}${Math.round(wx / 100)} m, ${Math.round(wy / 100)} m` : "—";
   const hit = renderer?.pick(x, y);
-  const uid = hit?.item.uid || null;
+  const uid = hit?.item?.uid || null;
   if (uid !== view.hoverUid) { view.hoverUid = uid; dirty = true; }
   canvas.classList.toggle("pick", Boolean(hit));
   if (hit && e.pointerType !== "touch") {
-    tip.replaceChildren(h("b", {}, hit.item.title), hit.item.kind + (hit.item.sector ? ` · ${hit.item.sector}` : ""));
+    if (hit.cluster) tip.replaceChildren(h("b", {}, `${hit.n} places`), "Click to zoom in");
+    else tip.replaceChildren(h("b", {}, hit.item.title), hit.item.kind + (hit.item.sector ? ` · ${hit.item.sector}` : ""));
     tip.hidden = false;
     tip.style.left = `${Math.min(window.innerWidth - 270, e.clientX + 14)}px`;
     tip.style.top = `${Math.min(window.innerHeight - 60, e.clientY + 14)}px`;
@@ -206,6 +214,7 @@ function hover(x, y, e) {
 document.addEventListener("keydown", (e) => {
   const typing = e.target instanceof HTMLElement && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA");
   if (e.key === "Escape") {
+    if (!$("hint").hidden) hideHint();
     if (typing) { $("q").value = ""; setQuery(""); $("q").blur(); }
     else if (view.selectedUid) app.select(null);
     else if (view.focus) panels.clearFocus();
@@ -213,7 +222,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   const step = 60;
-  const cx = cam.w / 2; const cy = cam.h / 2;
+  const cx = cam.ox; const cy = cam.oy;
   switch (e.key) {
     case "ArrowLeft": cam.panBy(step, 0); break;
     case "ArrowRight": cam.panBy(-step, 0); break;
@@ -225,7 +234,7 @@ document.addEventListener("keydown", (e) => {
     case "/": e.preventDefault(); $("q").focus(); return;
     case "s": case "S": setSkin(view.skin === "survey" ? "thumper" : "survey"); return;
     case "l": case "L": panels.setLive(); return;
-    case "?": $("help").showModal(); return;
+    case "?": openHelp(); return;
     case "[": case "]": {
       const keys = store.s.config.maps.map((m) => m.key);
       const i = keys.indexOf(store.s.mapKey);
@@ -238,23 +247,98 @@ document.addEventListener("keydown", (e) => {
 });
 
 function setQuery(q) {
+  $("q-clear").hidden = !$("q").value;
   view.query = q.trim().slice(0, 60); view.tokens = tokensOf(view.query);
   panels.refreshResults(); dirty = true; scheduleHash();
 }
 let qTimer = null;
-$("q").addEventListener("input", (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => setQuery(e.target.value), 120); });
+$("q").addEventListener("input", (e) => { $("q-clear").hidden = !e.target.value; clearTimeout(qTimer); qTimer = setTimeout(() => setQuery(e.target.value), 120); });
+$("q-clear").addEventListener("click", () => { $("q").value = ""; setQuery(""); $("q").focus(); });
 $("clear-focus").addEventListener("click", () => panels.clearFocus());
 $("skin-survey").addEventListener("click", () => setSkin("survey"));
 $("skin-thumper").addEventListener("click", () => setSkin("thumper"));
-$("help-btn").addEventListener("click", () => $("help").showModal());
-for (const b of document.querySelectorAll("#mobile-nav button")) {
-  b.addEventListener("click", () => {
-    const name = `sheet-${b.dataset.sheet}`;
-    const open = document.body.classList.contains(name);
-    document.body.classList.remove("sheet-atlas", "sheet-chron");
-    if (!open) document.body.classList.add(name);
-  });
+function openHelp() { hideHint(); $("help").showModal(); }
+$("help-btn").addEventListener("click", openHelp);
+
+// ---- first-visit hint ---------------------------------------------------------------------------------
+const HINT_KEY = "arrakisSurvey.hint";
+function hideHint() { $("hint").hidden = true; }
+function maybeHint() {
+  if (lsGet(HINT_KEY)) return;
+  setTimeout(() => { if (!$("help").open) { $("hint").hidden = false; lsSet(HINT_KEY, "1"); } }, 1800);
 }
+$("hint-ok").addEventListener("click", hideHint);
+$("hint-help").addEventListener("click", openHelp);
+
+// ---- zoom buttons -----------------------------------------------------------------------------------------
+function zoomBy(f) { cam.zoomAt(f, cam.ox, cam.oy); view.followUid = null; dirty = true; scheduleHash(); }
+$("zoom-in").addEventListener("click", () => zoomBy(1.4));
+$("zoom-out").addEventListener("click", () => zoomBy(1 / 1.4));
+$("zoom-fit").addEventListener("click", () => { cam.fit(); view.followUid = null; dirty = true; scheduleHash(); });
+
+// ---- desktop: the Chronicle folds down to one line ----------------------------------------------------------
+const CHRON_KEY = "arrakisSurvey.chron";
+function setChron(open) {
+  $("chron").classList.toggle("collapsed", !open);
+  $("chron-toggle").setAttribute("aria-expanded", String(open));
+  lsSet(CHRON_KEY, open ? "open" : "closed");
+}
+$("chron-toggle").addEventListener("click", () => setChron($("chron").classList.contains("collapsed")));
+if (lsGet(CHRON_KEY) === "open") setChron(true);
+
+// ---- phone: sheets above the dock (peek, full, closed) ------------------------------------------------------
+function visibleSheet() {
+  const b = document.body.classList;
+  if (b.contains("sheet-dossier") && !$("dossier").hidden) return $("dossier");
+  if (b.contains("sheet-atlas")) return $("atlas");
+  if (b.contains("sheet-chron")) return $("chron");
+  return null;
+}
+// The camera centres on what the open sheet leaves visible, and the picture does not jump.
+function syncSheetInset() {
+  const el = PHONE.matches ? visibleSheet() : null;
+  cam.setSheet(el ? el.offsetHeight : 0);
+  dirty = true;
+}
+function syncNav() {
+  for (const b of document.querySelectorAll("#mobile-nav button")) b.setAttribute("aria-expanded", String(document.body.classList.contains(`sheet-${b.dataset.sheet}`)));
+  $("atlas-handle").setAttribute("aria-expanded", String(document.body.classList.contains("sheet-full")));
+}
+function closeSheets() {
+  document.body.classList.remove("sheet-atlas", "sheet-chron", "sheet-full");
+  syncNav(); syncSheetInset();
+}
+function toggleSheet(name) {
+  const cls = `sheet-${name}`;
+  const open = document.body.classList.contains(cls);
+  document.body.classList.remove("sheet-atlas", "sheet-chron", "sheet-full");
+  if (!open) { if (view.selectedUid) app.select(null); document.body.classList.add(cls); }
+  syncNav(); syncSheetInset();
+}
+for (const b of document.querySelectorAll("#mobile-nav button")) b.addEventListener("click", () => { hideHint(); toggleSheet(b.dataset.sheet); });
+for (const b of document.querySelectorAll(".sheet-close")) b.addEventListener("click", closeSheets);
+let swiped = false;
+$("atlas-handle").addEventListener("click", () => { if (swiped) return; document.body.classList.toggle("sheet-full"); syncNav(); syncSheetInset(); });
+// A swipe on the handle: up for more, down for less (and a second swipe down closes).
+{
+  let y0 = null;
+  const head = document.querySelector("#atlas .sheet-head");
+  head.addEventListener("pointerdown", (e) => { y0 = e.clientY; });
+  head.addEventListener("pointerup", (e) => {
+    if (y0 === null) return;
+    const dy = e.clientY - y0; y0 = null;
+    if (Math.abs(dy) < 24) return;
+    swiped = true; setTimeout(() => { swiped = false; }, 400);
+    const full = document.body.classList.contains("sheet-full");
+    if (dy < 0 && !full) document.body.classList.add("sheet-full");
+    else if (dy > 0 && full) document.body.classList.remove("sheet-full");
+    else if (dy > 0) { closeSheets(); return; }
+    syncNav(); syncSheetInset();
+  });
+  head.addEventListener("pointercancel", () => { y0 = null; });
+}
+if (typeof ResizeObserver === "function") { const ro = new ResizeObserver(syncSheetInset); for (const id of ["atlas", "chron", "dossier"]) ro.observe($(id)); }
+PHONE.addEventListener?.("change", () => { closeSheets(); if (renderer) resize(); });
 
 // ---- HUD: scale bar + compass ---------------------------------------------------------------------------
 const NICE = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
@@ -276,7 +360,6 @@ function buildCompass() {
   mk("circle", { r: 26, fill: "none", stroke: "currentColor", "stroke-width": 1.5 });
   mk("circle", { r: 21, fill: "none", stroke: "currentColor", "stroke-width": .5, "stroke-dasharray": "2 3" });
   mk("path", { d: "M0,-24 L4,0 L0,4 L-4,0 Z", fill: "currentColor" });
-  const n = mk("text", { y: -29, "text-anchor": "middle", "font-size": 9, fill: "currentColor", stroke: "none" }); n.textContent = "N"; n.setAttribute("y", "-14"); n.setAttribute("fill", "var(--bg)");
   const wind = mk("path", { d: "M0,-20 L5,-8 L0,-11 L-5,-8 Z", fill: "var(--accent)", id: "wind" });
   wind.style.display = "none";
   $("compass").replaceChildren(svg);
@@ -315,9 +398,21 @@ function frame(perf) {
   if (moving) scheduleHash();
 }
 
+// The free area of the window: what is left when the bars, the dock and the Atlas panel are taken away.
+function freeInsets() {
+  const bar = $("bar").getBoundingClientRect();
+  const dock = $("dock").getBoundingClientRect();
+  const top = Math.round(bar.bottom); const bottom = Math.round(window.innerHeight - dock.top);
+  // On a phone the map is as wide as the screen, so the strip under it is free: the zoom card lives there.
+  if (PHONE.matches) return { l: 6, t: top + 6, r: 6, b: bottom + 6 + $("hud").offsetHeight + 8 };
+  const atlas = $("atlas").getBoundingClientRect();
+  return { l: Math.round(atlas.right) + 12, t: top + 12, r: 12, b: bottom + 12 };
+}
 function resize() {
-  renderer.resize(window.innerWidth, window.innerHeight, Math.min(2, window.devicePixelRatio || 1));
+  renderer.resize(window.innerWidth, window.innerHeight, Math.min(2, window.devicePixelRatio || 1), freeInsets());
+  syncSheetInset();
   lastScaleZoom = 0; dirty = true;
+  panels?.updateFade();
 }
 
 // ---- sign-in: the player's own bases and vehicles (private; only when the server offers it) ------
@@ -384,7 +479,7 @@ async function boot() {
   cam.setBounds(def.bounds);
   resize();
   const keep = Number.isFinite(hs.x) && Number.isFinite(hs.y) && Number.isFinite(hs.z) && hs.z > 0;
-  if (keep) { cam.cx = hs.x; cam.cy = hs.y; cam.zoom = cam.fitZoom * hs.z; cam.zoom = Math.min(cam.maxZoom, Math.max(cam.minZoom, cam.zoom)); }
+  if (keep) { cam.cx = hs.x; cam.cy = hs.y; cam.zoom = cam.fitZoom * hs.z; cam.zoom = Math.min(cam.maxZoom, Math.max(cam.minZoom, cam.zoom)); cam.fitted = false; }
   pendingSel = hs.sel;
 
   store.on("static", () => {
@@ -404,7 +499,8 @@ async function boot() {
   requestAnimationFrame(frame);
   initSignIn();
   await switchMap(start, { keepView: keep });
-  if (keep) { cam.cx = hs.x; cam.cy = hs.y; }
+  if (keep) { cam.cx = hs.x; cam.cy = hs.y; cam.fitted = false; }
+  maybeHint();
 }
 
 boot();
