@@ -20,7 +20,7 @@ Privacy is built in, not filtered at the last moment:
 - **Allow-lists at ingest.** Objects of a kind that is not on the list are dropped the moment they arrive, so they are never held in memory. The default public kinds are `worm`, `storm`, `coriolis`, `npc`, `civilian`.
 - **Players and vehicles are off by default.** They show where people are, and so where their bases are. Turn them on only by naming them in `MENTAT_MAP_PUBLIC_KINDS`, and only if your community agrees.
 - **Actor routes are never called.** The service does not use the Console route that returns players, bases, storage or vehicles. Static rows are copied field by field.
-- **Use a key without `players:read`.** Then the Console cannot send players at all, whatever this service is set to.
+- **Use a key without `players:read`.** Then the Console's realtime stream cannot send players, whatever this service is set to. **Be aware:** in the Console today, `maps:read` also covers `/api/map/players`, `/api/map/bases` and `/api/map/storage`, so a leaked key could read those routes. This service never calls them, but the key can. Until the Console splits the world-data routes (`/api/map/poi`, `/spice`, `/overlays`) into their own narrower action, keep the key file `0400`, owned by the service user, and rotate it if the host is ever suspect.
 - **GET and HEAD only**, strict CSP (no inline script or style), per-address stream limits and a global cap.
 
 ## Set up
