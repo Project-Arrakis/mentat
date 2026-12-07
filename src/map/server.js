@@ -15,7 +15,7 @@ const MAX_SSE_BUFFER = 1_000_000;
 // An IPv6 visitor holds a whole /64, so the rate-limit key is the /64: rotating inside it must not give a fresh bucket.
 export function ipKey(ip) {
   const v = String(ip || "");
-  if (!v.includes(":") || /^(::ffff:)?d+.d+.d+.d+$/i.test(v)) return v;
+  if (!v.includes(":") || /^(::ffff:)?\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/i.test(v)) return v;
   const [head] = v.split("%");
   const parts = head.split(":");
   const gap = parts.indexOf("");

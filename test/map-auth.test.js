@@ -339,5 +339,6 @@ test("rate limits: an IPv6 visitor is keyed by its /64, IPv4 and mapped addresse
   assert.equal(ipKey("::1"), ipKey("::1"));
   assert.equal(ipKey("203.0.113.9"), "203.0.113.9");
   assert.equal(ipKey("::ffff:203.0.113.9"), "::ffff:203.0.113.9");
+  assert.notEqual(ipKey("::ffff:203.0.113.9"), ipKey("::ffff:198.51.100.7"));
   assert.equal(ipKey("unknown"), "unknown");
 });
