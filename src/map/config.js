@@ -7,6 +7,18 @@
 
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { SecretFileError, createSecretReader } from "./secretFile.js";
+
+// A secret reader that fails with a config error that says why (an age problem), and with the plain
+// "could not be read" otherwise.
+function readText(readFile, file, setting) {
+  try {
+    return String(readFile(file, "utf8")).trim();
+  } catch (error) {
+    if (error instanceof SecretFileError) throw new MapConfigError(`${setting}: ${error.message}`);
+    throw new MapConfigError(`${setting} could not be read.`);
+  }
+}
 
 // What the Console's realtime stream can carry (console/api/src/services/realtime.js).
 export const REALTIME_KINDS = Object.freeze(["worm", "storm", "coriolis", "npc", "civilian", "vehicle", "player"]);
@@ -99,12 +111,7 @@ export const parseConsoleUrl = (value) => parseServiceUrl(value, "MENTAT_MAP_CON
 
 export function readApiKey(file, readFile = readFileSync) {
   if (!file) throw new MapConfigError("MENTAT_MAP_API_KEY_FILE is required (a file holding one Console API key, a line starting with dak_).");
-  let text;
-  try {
-    text = String(readFile(file, "utf8")).trim();
-  } catch {
-    throw new MapConfigError("MENTAT_MAP_API_KEY_FILE could not be read.");
-  }
+  const text = readText(readFile, file, "MENTAT_MAP_API_KEY_FILE");
   if (!KEY_PATTERN.test(text)) throw new MapConfigError("MENTAT_MAP_API_KEY_FILE does not hold a Console API key (one line starting with dak_).");
   return text;
 }
@@ -135,8 +142,7 @@ export function parseHomeUrl(value) {
 // Optional sign-in (Steam) and the private "your bases and vehicles" layer. All three
 // settings together switch it on; any one alone is a configuration mistake.
 export function readSecret(file, readFile = readFileSync) {
-  let text;
-  try { text = String(readFile(file, "utf8")).trim(); } catch { throw new MapConfigError("MENTAT_MAP_SESSION_SECRET_FILE could not be read."); }
+  const text = readText(readFile, file, "MENTAT_MAP_SESSION_SECRET_FILE");
   if (!/^[A-Za-z0-9._~+/=-]{32,256}$/.test(text)) throw new MapConfigError("MENTAT_MAP_SESSION_SECRET_FILE must hold one secret of 32 to 256 URL-safe characters.");
   return text;
 }
@@ -151,7 +157,7 @@ export function parsePublicUrl(value) {
   return url.origin;
 }
 
-export function loadMapConfig(env = process.env, { readFile = readFileSync } = {}) {
+export function loadMapConfig(env = process.env, { readFile = createSecretReader(env) } = {}) {
   const consoleUrl = parseConsoleUrl(env.MENTAT_MAP_CONSOLE_URL);
   const apiKey = readApiKey(env.MENTAT_MAP_API_KEY_FILE, readFile);
   const host = String(env.MENTAT_MAP_HOST || "127.0.0.1").trim();
