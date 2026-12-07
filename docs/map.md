@@ -187,7 +187,7 @@ Things to get right:
 
 ## Feed contract (optional second source)
 
-The Console's agent reads worms, storms and NPCs. It does not read **spice-field state** (the countdown to an eruption, how much is left) or **fallen ships**. A reader on the game host can supply them. The reader is maintained outside this repository (it needs the game's memory layout, which is kept private); this service only defines what it must send, and validates every field again on arrival.
+The Console's agent reads worms, storms and NPCs. It does not read **spice-field state** (the countdown to an eruption, how much is left) or **fallen ships**. A reader on the game host can supply them. The reader is the private repository `Project-Arrakis/kynes-feed`, kept outside this one (it needs the game's memory layout, which is kept private); this service only defines what it must send, and validates every field again on arrival.
 
 `GET /feed/v1/stream` with `Authorization: Bearer <token>`, as `text/event-stream`. One event type, `snap`, a **full** state snapshot of the feed's kinds, every few seconds:
 

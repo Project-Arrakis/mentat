@@ -37,7 +37,7 @@ export const STATIC_TYPES = Object.freeze([
 // their bases are); the operator must opt in to either, by name.
 export const DEFAULT_PUBLIC_KINDS = Object.freeze(["worm", "storm", "coriolis", "npc", "civilian"]);
 
-// What the optional second source (the trainer-derived reader on the game host,
+// What the optional second source (the kynes-feed reader on the game host,
 // see docs/map.md "Feed contract") may add. States are allow-listed too.
 export const FEED_KINDS = Object.freeze(["field", "ship"]);
 export const FEED_STATES = Object.freeze({
