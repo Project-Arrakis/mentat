@@ -20,6 +20,8 @@
     "sbom": "node scripts/generate-sbom.js",
     "validate:operator": "node scripts/validate-operator.js",
     "test": "node scripts/run-tests.js",
+    "map": "node src/map/main.js",
+    "map:fake-console": "node scripts/map-fake-console.js",
     "test:harness": "node test/discord-bot-test-harness.js",
     "registry:generate": "node scripts/generate-command-registry.js",
     "registry:validate": "node scripts/validate-command-registry.js",
