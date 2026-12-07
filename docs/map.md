@@ -153,6 +153,25 @@ MENTAT_MAP_ASSETS_DIR=./map-assets npm run map
 
 The fake Console moves worms, storms and NPCs, cycles spice fields through bubbling, erupted and settled, and drops ships. It also sends players and vehicles on purpose, to show the service discards them.
 
+## Where each kind of place comes from (design; not built yet)
+
+The map draws three kinds of thing, and each has one right source. Mixing them is how a map shows places that are not there.
+
+| Layer | Source | Why |
+|---|---|---|
+| **Static places of the live Deep Desert layout** (labs, caves, shipwrecks, outposts, testing stations) | The layout's data, read from the game's own files, chosen by the live layout number | The game ships twelve Deep Desert layouts and each Coriolis cycle picks one. The database does not hold these places until players find them. |
+| **Which layout is live** | The Console's `coriolisLayout` (0 to 11) from `/api/map/markers`; `null` means unknown | The Deep Desert server states its choice once at startup and the Console reads it from its log. Show no layout-specific places while it is `null`. |
+| **Places players have found** | `dune.markers` through the Console, matched on **map and dimension** | Discovery adds places a whole area at a time. Hagga Basin keeps its permanent places (vendors, sietches, caves, camps) with dimension -1, meaning every dimension. |
+| **Volatile state** (a field about to erupt, a fallen ship, a countdown) | The feed reader over `/proc`, read-only | Not stored anywhere else. |
+
+Things to get right:
+
+- **Dimension.** In single player the dimension is 0. On a server each map has its own dimension, and permanent rows use -1. Never filter on dimension 0; key on map and dimension together.
+- **After the weekly storm** the Deep Desert has no found places until players explore again. Hagga Basin keeps its permanent places and loses its renewable resources. An empty database is normal then, so the static layer, not the database, must carry the map.
+- **Old markers can pile up.** Where a server turns the Coriolis database wipe off, old Deep Desert markers stay, and the Console's own cleanup sweeps them before the storm. Do not draw a found place from a layout that is no longer live.
+- **Do not draw a place twice.** A found place and the same static place are one place: join them by position, and draw it once.
+- **The art is separate.** The per-layout pictures follow the same live layout number. They are private until cleared to ship.
+
 ## Feed contract (optional second source)
 
 The Console's agent reads worms, storms and NPCs. It does not read **spice-field state** (the countdown to an eruption, how much is left) or **fallen ships**. A reader on the game host can supply them. The reader is maintained outside this repository (it needs the game's memory layout, which is kept private); this service only defines what it must send, and validates every field again on arrival.
