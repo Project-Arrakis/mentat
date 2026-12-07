@@ -182,10 +182,12 @@ export function createMapApp({ config, hub, store, now = Date.now }) {
   app.use("/api/map", api);
 
   app.get("/assets/:name", (req, res) => {
-    const name = req.params.name;
-    if (!config.assetsDir || !ASSET_NAME.test(name) || !assetFiles().has(name)) return res.status(404).end();
+    // Serve the name the directory listing gave us, never the request's own text:
+    // the visitor only chooses which of our files, not what path is opened.
+    const file = config.assetsDir && ASSET_NAME.test(req.params.name) ? [...assetFiles()].find((f) => f === req.params.name) : undefined;
+    if (!file) return res.status(404).end();
     res.setHeader("cache-control", "public, max-age=86400");
-    return res.sendFile(name, { root: config.assetsDir, dotfiles: "deny", acceptRanges: false }, (err) => {
+    return res.sendFile(file, { root: config.assetsDir, dotfiles: "deny", acceptRanges: false }, (err) => {
       if (err && !res.headersSent) res.status(404).end();
     });
   });
