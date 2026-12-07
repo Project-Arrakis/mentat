@@ -23,6 +23,8 @@ const MAX_PARAMS = 40;
 const MAX_VALUE = 2000;
 const STATE_TTL_MS = 10 * 60_000;
 const NONCE_WINDOW_MS = 5 * 60_000;
+const MAX_NONCES = 10_000; // reserved nonces held at once
+const MAX_STEAM_CALLS_PER_MIN = 60; // calls to Steam, from every visitor together
 
 export class AuthError extends Error {
   constructor(reason) {
@@ -56,6 +58,7 @@ export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Da
   const SESSION_COOKIE = `${prefix}kynes_session`;
   const STATE_COOKIE = `${prefix}kynes_state`;
   const usedNonces = new Map(); // nonce -> expiry
+  const steamCalls = []; // times of recent calls to Steam
 
   function mac(purpose, body) {
     return b64(createHmac("sha256", secret).update(`${purpose}.${body}`).digest());
@@ -142,6 +145,15 @@ export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Da
     sweepNonces();
     if (!Number.isFinite(stamp) || Math.abs(now() - stamp) > NONCE_WINDOW_MS || usedNonces.has(nonce)) throw new AuthError("nonce");
 
+    // Reserve the nonce before the Steam call, so two concurrent returns with the same nonce cannot both pass. The table is capped.
+    if (usedNonces.size >= MAX_NONCES) throw new AuthError("busy");
+    usedNonces.set(nonce, now() + 2 * NONCE_WINDOW_MS);
+    // A global ceiling on calls to Steam, whoever asks: this service must not get its own address throttled there.
+    const t = now();
+    while (steamCalls.length && t - steamCalls[0] > 60_000) steamCalls.shift();
+    if (steamCalls.length >= MAX_STEAM_CALLS_PER_MIN) { usedNonces.delete(nonce); throw new AuthError("busy"); }
+    steamCalls.push(t);
+
     // Ask Steam whether it really signed these fields.
     const form = new URLSearchParams();
     for (const [k, v] of Object.entries(p)) form.set(k, k === "openid.mode" ? "check_authentication" : v);
@@ -157,11 +169,11 @@ export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Da
       if (!response.ok) throw new Error("status");
       text = (await response.text()).slice(0, 2000);
     } catch {
+      usedNonces.delete(nonce); // Steam could not be asked: let the visitor try again
       throw new AuthError("steam unreachable");
     }
     if (!text.split(/\r?\n/).includes("is_valid:true")) throw new AuthError("not confirmed");
 
-    usedNonces.set(nonce, now() + 2 * NONCE_WINDOW_MS);
     const exp = now() + ttlMs;
     const token = sign("session", { h: hashSteamId(claimed[1]), c: randomBytes(16).toString("hex"), exp });
     return { setCookie: [cookie(SESSION_COOKIE, token, Math.floor(ttlMs / 1000)), expire(STATE_COOKIE)] };
@@ -174,7 +186,8 @@ export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Da
 
   return {
     origin, session, beginLogin, finishLogin, allowsLogout,
-    clearCookies: () => [expire(SESSION_COOKIE), expire(STATE_COOKIE)]
+    clearCookies: () => [expire(SESSION_COOKIE), expire(STATE_COOKIE)],
+    clearState: () => [expire(STATE_COOKIE)]
   };
 }
 

@@ -118,12 +118,7 @@ export function readApiKey(file, readFile = readFileSync) {
 
 // The feed has its own bearer token: one line, printable, no spaces.
 export function readFeedToken(file, readFile = readFileSync) {
-  let text;
-  try {
-    text = String(readFile(file, "utf8")).trim();
-  } catch {
-    throw new MapConfigError("MENTAT_MAP_FEED_TOKEN_FILE could not be read.");
-  }
+  const text = readText(readFile, file, "MENTAT_MAP_FEED_TOKEN_FILE");
   if (!/^[A-Za-z0-9._~+/=-]{16,256}$/.test(text)) throw new MapConfigError("MENTAT_MAP_FEED_TOKEN_FILE must hold one token of 16 to 256 URL-safe characters.");
   return text;
 }

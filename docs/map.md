@@ -5,7 +5,7 @@ A public, read-only map of Dune: Awakening. It shows what the game servers are d
 It is a **separate process** from the Discord bot (`node src/map/main.js`, its own port, its own systemd unit, no Discord token). A crash or a flood on the public page cannot take the bot down.
 
 ```
- game servers ── mvagent ──► Console (dune-prod :8088) ──► map service (acp-bot) ──► tunnel ──► browsers
+ game servers ── mvagent ──► Console (the game host :8088) ──► map service (the bot VM) ──► tunnel ──► browsers
                 (reads                 /api/map/poi, /spice        (this repo)             home page card
                  memory)               /api/realtime/stream
  game host ── feed reader (optional, private) ──► /feed/v1/stream ──┘
@@ -63,7 +63,7 @@ Optional. Off unless all three settings are present. The public map stays anonym
 How it works:
 
 1. **Sign in with Steam** sends the visitor to Steam's own OpenID page. Steam sends them back with signed fields; this service asks Steam to confirm them (`check_authentication`), checks the address, the nonce (fresh, used once) and that the login was started from the same browser (a signed, short-lived state cookie).
-2. The 17-digit id is hashed (SHA-256) at once and dropped. The session is one signed, `HttpOnly`, `SameSite=Lax` cookie holding the hash, a random CSRF token and an expiry. No profile name, avatar or friend data is read or kept.
+2. The 17-digit id is hashed (SHA-256) at once and dropped. The hash is a **pseudonym, not anonymisation**: SteamID64 values come from a small space, so anyone who holds a hash can recover the id by trying them all. That is why the hash is never logged, never shown to the browser and goes only to the Console; a keyed hash (HMAC with a secret shared with the Console) and carrying it in a header instead of the query string are tracked as hardening. The session is one signed, `HttpOnly`, `SameSite=Lax` cookie holding the hash, a random CSRF token and an expiry. No profile name, avatar or friend data is read or kept.
 3. The page asks `/api/map/owned`. The service takes the hash **from the cookie only** (a hash in the query, header or body is ignored), asks the Console `GET /api/map/owned?accountHash=` with its **own key** (`ownedmap:read`, a different key from the public one), and answers only that session: positions and names of rank-1 owned bases and vehicles, copied field by field. Nothing is stored on disk or logged; answers are cached in memory for 20 seconds.
 4. **Sign out** is the one POST this service accepts. It needs the CSRF token (header `x-kynes-csrf`) and this site's own `Origin`.
 
@@ -76,30 +76,30 @@ The Console route comes from the Console change that adds `ownedmap:read` (not p
 
 Where things run, and why:
 
-- **acp-bot** (the bot's VM) runs the **public map service**: the page, Steam sign-in, sessions, rate limits and the Console keys. It faces the internet through the tunnel, so it is kept off the game host: a flood or a compromise there does not start on the machine that runs the game.
-- **dune-prod** (the game host) runs only what must be there: the Console (already, on :8088) and, optionally, the **feed reader**, which needs the game's process memory. The reader serves a read-only stream on dune-prod's LAN address, firewalled to acp-bot alone. Nothing public listens on dune-prod.
-- The **Proxmox host** runs the existing `acp-console` Cloudflare Tunnel, which is **dashboard-managed**: the ingress list lives in Cloudflare's Tunnel Configuration, and editing `/etc/cloudflared/config.yml` does not change routing (see `compliance/runbooks/backup-recovery.md`). The tunnel forwards to the map service on acp-bot.
+- **the bot VM** (the bot's VM) runs the **public map service**: the page, Steam sign-in, sessions, rate limits and the Console keys. It faces the internet through the tunnel, so it is kept off the game host: a flood or a compromise there does not start on the machine that runs the game.
+- **the game host** (the game host) runs only what must be there: the Console (already, on :8088) and, optionally, the **feed reader**, which needs the game's process memory. The reader serves a read-only stream on the game host's LAN address, firewalled to the bot VM alone. Nothing public listens on the game host.
+- The **Proxmox host** runs the existing `<TUNNEL_NAME>` Cloudflare Tunnel, which is **dashboard-managed**: the ingress list lives in Cloudflare's Tunnel Configuration, and editing `/etc/cloudflared/config.yml` does not change routing (see `compliance/runbooks/backup-recovery.md`). The tunnel forwards to the map service on the bot VM.
 
 ```
- browsers ─► Cloudflare ─► tunnel (Proxmox host) ─► map service (acp-bot :3102)
+ browsers ─► Cloudflare ─► tunnel (Proxmox host) ─► map service (the bot VM :3102)
                                                        │  Console key(s), http, LAN only
-                                                       ├──► Console (dune-prod :8088)
-                                                       └──► feed reader (dune-prod :<FEED_PORT>, optional)
+                                                       ├──► Console (the game host :8088)
+                                                       └──► feed reader (the game host :<FEED_PORT>, optional)
 ```
 
-Addresses below: `<ACP_BOT_IP>` is acp-bot's LAN address, `<DUNE_PROD_IP>` is dune-prod's (192.168.20.10 here), `<MENTAT_DIR>` is where the mentat checkout lives on acp-bot (the unit file assumes `/opt/mentat`; edit `WorkingDirectory` and `ReadOnlyPaths` if it is elsewhere).
+Addresses below: `<BOT_VM_IP>` is the bot VM's LAN address, `<GAME_HOST_IP>` is the game host's , `<MENTAT_DIR>` is where the mentat checkout lives on the bot VM (the unit file assumes `/opt/mentat`; edit `WorkingDirectory` and `ReadOnlyPaths` if it is elsewhere).
 
-**0. Check the route** (from acp-bot; changes nothing): `curl -s -o /dev/null -w '%{http_code}
-' http://<DUNE_PROD_IP>:8088/` should answer with an HTTP code (200, 302 or 401 all mean "reachable"). If it times out, acp-bot cannot reach the Console and a firewall rule or route is needed first. The Console listens on 8088, not on 3000 (that port is Grafana).
+**0. Check the route** (from the bot VM; changes nothing): `curl -s -o /dev/null -w '%{http_code}
+' http://<GAME_HOST_IP>:8088/` should answer with an HTTP code (200, 302 or 401 all mean "reachable"). If it times out, the bot VM cannot reach the Console and a firewall rule or route is needed first. The Console listens on 8088, not on 3000 (that port is Grafana).
 
-**1. On dune-prod**, copy the map art out of the Console's install (read-only) to a scratch folder, then to acp-bot (the art stays out of git):
+**1. On the game host**, copy the map art out of the Console's install (read-only) to a scratch folder, then to the bot VM (the art stays out of git):
 
 ```
-scripts/sync-map-assets.sh /home/dune/dune-awakening-selfhost-docker/console/web/public/images/maps /tmp/kynes-assets
-scp -r /tmp/kynes-assets <ACP_BOT_USER>@<ACP_BOT_IP>:/tmp/ && rm -r /tmp/kynes-assets
+scripts/sync-map-assets.sh <CONSOLE_DIR>/console/web/public/images/maps /tmp/kynes-assets
+scp -r /tmp/kynes-assets <BOT_VM_USER>@<BOT_VM_IP>:/tmp/ && rm -r /tmp/kynes-assets
 ```
 
-**2. On acp-bot** (as root):
+**2. On the bot VM** (as root):
 
 ```
 useradd --system --home /var/lib/mentat-map --create-home --shell /usr/sbin/nologin mentat-map
@@ -110,19 +110,21 @@ install -o mentat-map -g mentat-map -m 0400 /dev/stdin /etc/mentat-map/api.key  
 # the checkout must be this branch or main once merged; Node 22 is already there for the bot
 cd <MENTAT_DIR> && npm ci --omit=dev
 cat >/etc/mentat-map.env <<EOF2
-MENTAT_MAP_CONSOLE_URL=http://<DUNE_PROD_IP>:8088
+MENTAT_MAP_CONSOLE_URL=http://<GAME_HOST_IP>:8088
 MENTAT_MAP_API_KEY_FILE=/etc/mentat-map/api.key
-MENTAT_MAP_HOST=<ACP_BOT_IP>
+MENTAT_MAP_HOST=<BOT_VM_IP>
 MENTAT_MAP_PORT=3102
 MENTAT_MAP_ASSETS_DIR=/var/lib/mentat-map/assets
 MENTAT_MAP_CLIENT_IP_HEADER=cf-connecting-ip
 EOF2
 chmod 0640 /etc/mentat-map.env && chgrp mentat-map /etc/mentat-map.env
+# firewall FIRST (default deny in, then allow only the tunnel host), before anything listens on the LAN:
+ufw default deny incoming && ufw allow from <PROXMOX_IP> to any port 3102 proto tcp && ufw status verbose   # confirm it says Status: active
 cp systemd/mentat-map.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now mentat-map
-curl -s http://<ACP_BOT_IP>:3102/healthz        # {"ok":true}
+curl -s http://<BOT_VM_IP>:3102/healthz        # {"ok":true}
 ```
 
-Firewall port 3102 on acp-bot so **only the Proxmox host** can reach it (for example `ufw allow from 192.168.68.127 to any port 3102 proto tcp`).
+Port 3102 must stay closed to every LAN host except the tunnel host (the firewall step above; `ufw allow` alone restricts nothing unless ufw is enabled with a default of deny). The service trusts `cf-connecting-ip`, so a host that can reach the port directly could forge it and defeat every rate limit.
 
 **2b. Keys encrypted with age instead of plain files (the same pattern as the collector; optional but preferred).** Any secret file whose name ends in `.age` (the Console key, the owned key, the session secret) is decrypted once at start with `/usr/bin/age` and the service's own identity, and held in memory only: it is never written out or put in an environment variable. Set it up like this:
 
@@ -134,23 +136,23 @@ sudo -u mentat-map sh -c 'umask 077; age-keygen -o /var/lib/mentat-map/id/identi
 
 On the operator's PC, encrypt the pasted key to that public line (`age -r age1... -o api.key.age`, with the key typed at a hidden prompt, so only ciphertext leaves the PC), copy only the `.age` file to `/etc/mentat-map/api.key.age` (owner root, group mentat-map, mode 0440), and set `MENTAT_MAP_API_KEY_FILE=/etc/mentat-map/api.key.age` and `MENTAT_MAP_AGE_IDENTITY_FILE=/var/lib/mentat-map/id/identity` in the env file. The service refuses to start if the identity is readable by anyone but its owner, if it sits in the same folder as an encrypted secret, if `MENTAT_MAP_AGE_BIN` (default `/usr/bin/age`) is not an absolute path, or if decryption fails. To rotate a key, encrypt the new one to the same public line, replace the `.age` file (keep the old as `.old`), and restart. Never reuse another service's identity and never join another service's group.
 
-**3. Sign-in (optional)**, once the Console carries `ownedmap:read`: create a second Console key with only that scope, then on acp-bot add `/etc/mentat-map/owned.key` (0400, owner mentat-map) and a session secret `/etc/mentat-map/session.secret` (0400), and add these lines to the env file, then `systemctl restart mentat-map`:
+**3. Sign-in (optional)**, once the Console carries `ownedmap:read`: create a second Console key with only that scope, then on the bot VM add `/etc/mentat-map/owned.key` (0400, owner mentat-map) and a session secret `/etc/mentat-map/session.secret` (0400), and add these lines to the env file, then `systemctl restart mentat-map`:
 
 ```
-MENTAT_MAP_PUBLIC_URL=https://kynes.darkdante.org
+MENTAT_MAP_PUBLIC_URL=https://<PUBLIC_HOSTNAME>
 MENTAT_MAP_SESSION_SECRET_FILE=/etc/mentat-map/session.secret
 MENTAT_MAP_OWNED_KEY_FILE=/etc/mentat-map/owned.key
 ```
 
-**4. Feed reader (optional, later)**: the reader on dune-prod listens on `<DUNE_PROD_IP>:<FEED_PORT>` (not loopback), firewalled on dune-prod to `<ACP_BOT_IP>` only, with a bearer token. On acp-bot add `MENTAT_MAP_FEED_URL=http://<DUNE_PROD_IP>:<FEED_PORT>` and `MENTAT_MAP_FEED_TOKEN_FILE=/etc/mentat-map/feed.token` (0400). The token crosses the private LAN in plain http, which the config accepts for private addresses only.
+**4. Feed reader (optional, later)**: the reader on the game host listens on `<GAME_HOST_IP>:<FEED_PORT>` (not loopback), firewalled on the game host to `<BOT_VM_IP>` only, with a bearer token. On the bot VM add `MENTAT_MAP_FEED_URL=http://<GAME_HOST_IP>:<FEED_PORT>` and `MENTAT_MAP_FEED_TOKEN_FILE=/etc/mentat-map/feed.token` (0400). The token crosses the private LAN in plain http, which the config accepts for private addresses only.
 
-**5. In Cloudflare** (the dashboard, since the tunnel is dashboard-managed): Zero Trust, Networks, Tunnels, `acp-console`, Public Hostname, add `kynes.darkdante.org` with service `http://<ACP_BOT_IP>:3102`. Adding the public hostname creates the DNS record. Check with `journalctl -u cloudflared` on the Proxmox host.
+**5. In Cloudflare** (the dashboard, since the tunnel is dashboard-managed): Zero Trust, Networks, Tunnels, `<TUNNEL_NAME>`, Public Hostname, add `<PUBLIC_HOSTNAME>` with service `http://<BOT_VM_IP>:3102`. Adding the public hostname creates the DNS record. Check with `journalctl -u cloudflared` on the Proxmox host.
 
-**6. Home page:** set the `MNEMONIC_MAP_URL` repository variable of `mentat-link` to `https://kynes.darkdante.org/`, then re-run its deploy.
+**6. Home page:** set the `MNEMONIC_MAP_URL` repository variable of `mentat-link` to `https://<PUBLIC_HOSTNAME>/`, then re-run its deploy.
 
 **Check the coordinates:** with the map open, find a worm the game also shows and confirm the dot is in the same place (the realtime stream and the Console's fixed places are assumed to share one coordinate space; this has not yet been checked on live data).
 
-**Roll back:** `systemctl disable --now mentat-map` on acp-bot, remove the public hostname, clear `MNEMONIC_MAP_URL`. Nothing else depends on it.
+**Roll back:** `systemctl disable --now mentat-map` on the bot VM, remove the public hostname, clear `MNEMONIC_MAP_URL`. Nothing else depends on it.
 
 ## Try it without a game server
 

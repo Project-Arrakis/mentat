@@ -12,13 +12,25 @@ const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "web");
 const ASSET_NAME = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,80}\.(png|webp|jpg|jpeg|svg)$/;
 const MAX_SSE_BUFFER = 1_000_000;
 
+// An IPv6 visitor holds a whole /64, so the rate-limit key is the /64: rotating inside it must not give a fresh bucket.
+export function ipKey(ip) {
+  const v = String(ip || "");
+  if (!v.includes(":") || /^(::ffff:)?d+.d+.d+.d+$/i.test(v)) return v;
+  const [head] = v.split("%");
+  const parts = head.split(":");
+  const gap = parts.indexOf("");
+  const left = gap === -1 ? parts : parts.slice(0, gap);
+  const groups = [...left, "0", "0", "0", "0"].slice(0, 4);
+  return groups.map((g) => (g === "" ? "0" : g.toLowerCase().replace(/^0+(?=.)/, ""))).join(":") + "::/64";
+}
+
 export function clientIp(req, header) {
   if (header) {
     const value = req.headers[header];
     const first = String(Array.isArray(value) ? value[0] : value || "").split(",")[0].trim();
-    if (first) return first.slice(0, 64);
+    if (first) return ipKey(first.slice(0, 64));
   }
-  return req.socket?.remoteAddress || "unknown";
+  return ipKey(req.socket?.remoteAddress || "unknown");
 }
 
 const SECURITY_HEADERS = {
@@ -87,7 +99,8 @@ export function createMapApp({ config, hub, store, auth = null, owned = null, no
         return res.redirect(302, "/?signin=ok");
       } catch {
         // No detail to the visitor: which check failed is not theirs to probe.
-        res.setHeader("set-cookie", auth.clearCookies());
+        // Only the login-state cookie: a failed return must not be able to sign a visitor out of a live session.
+        res.setHeader("set-cookie", auth.clearState());
         return res.redirect(302, "/?signin=failed");
       }
     });

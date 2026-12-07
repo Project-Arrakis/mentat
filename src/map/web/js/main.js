@@ -357,7 +357,10 @@ async function initSignIn() {
   mineTimer = setInterval(loadMine, 60000);
 }
 $("signout").addEventListener("click", async () => {
-  try { await fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-kynes-csrf": csrf } }); } catch { /* sign out locally anyway */ }
+  let ok = false;
+  try { ok = (await fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-kynes-csrf": csrf } })).ok; } catch { ok = false; }
+  // Say "signed out" only when the server said so: a refused request leaves the session cookie valid.
+  if (!ok) { app.toast("Could not sign out. Reload the page and try again."); return; }
   setSignedOut(); app.toast("Signed out.");
 });
 

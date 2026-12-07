@@ -13,6 +13,7 @@ function deps({ stat = okStat, run } = {}) {
     calls,
     statSync: () => stat,
     readFileSync: (f) => `PLAIN:${f}`,
+    realpathSync: (p) => p,
     execFileSync: (bin, args, opts) => { calls.push({ bin, args, opts }); return run ? run(bin, args) : `${KEY}\n`; }
   };
 }
@@ -30,7 +31,7 @@ test("a .age file is decrypted with the fixed argument list, no shell, with the 
   assert.equal(read("/etc/mentat-map/api.key.age"), `${KEY}\n`);
   const [c] = d.calls;
   assert.equal(c.bin, "/usr/bin/age");
-  assert.deepEqual(c.args, ["-d", "-i", "/var/lib/mentat-map/id/identity", "/etc/mentat-map/api.key.age"]);
+  assert.deepEqual(c.args, ["-d", "-i", "/var/lib/mentat-map/id/identity", "--", "/etc/mentat-map/api.key.age"]);
   assert.equal(c.opts.shell, false);
   assert.ok(c.opts.timeout > 0 && c.opts.maxBuffer > 0);
 });
