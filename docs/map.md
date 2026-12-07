@@ -29,7 +29,7 @@ Privacy is built in, not filtered at the last moment:
 2. **Copy the pictures** from your Console install (the game's art is not stored in this repository):
    `scripts/sync-map-assets.sh <console>/web/public/images/maps /var/lib/mentat-map/assets`
 3. **Configure** `/etc/mentat-map.env` (see the table), install `systemd/mentat-map.service`, and start it.
-4. **Publish it** on its own hostname through a Cloudflare Tunnel that points at `http://127.0.0.1:3102`. Set `MENTAT_MAP_CLIENT_IP_HEADER=cf-connecting-ip` so the per-address limit sees visitors, not the tunnel. The game host itself is **not** exposed to the internet.
+4. **Publish it** on its own hostname through the Cloudflare Tunnel (see the deploy runbook below; the tunnel runs on the Proxmox host, so the service listens on the VM's LAN address). Set `MENTAT_MAP_CLIENT_IP_HEADER=cf-connecting-ip` so the per-address limit sees visitors, not the tunnel. The game host itself is **not** exposed to the internet.
 5. **Light up the home-page card:** set the `MNEMONIC_MAP_URL` repository variable of `mentat-link` to the map's https address. Until then the card says "Coming soon" and is not a link.
 
 The service reaches the Console over the private network. Plain `http` to the Console is accepted only for a loopback, private-range or internal host name, because the key travels in it; anything else must be `https`.
@@ -51,6 +51,40 @@ The service reaches the Console over the private network. Plain `http` to the Co
 | `MENTAT_MAP_HOME_URL` | none | https address of the "back to home" link |
 | `MENTAT_MAP_FEED_URL` / `MENTAT_MAP_FEED_TOKEN_FILE` | none | optional second source, see below |
 | `MENTAT_MAP_FEED_KINDS` | `field,ship` | which feed kinds are accepted |
+
+## Deploy runbook (operator; run on the hosts, nothing here is run for you)
+
+The existing `acp-console` Cloudflare Tunnel runs on the **Proxmox host** and is **dashboard-managed**: the ingress list lives in Cloudflare's Tunnel Configuration, and editing `/etc/cloudflared/config.yml` does not change routing (see `compliance/runbooks/backup-recovery.md`). So the map service listens on a LAN address of the VM it runs on, and the tunnel on the Proxmox host forwards to it. `<MAP_VM_IP>` below is that VM's LAN address (dune-prod).
+
+**On the VM that runs the map** (as root):
+
+```
+useradd --system --home /var/lib/mentat-map --create-home --shell /usr/sbin/nologin mentat-map
+install -d -o mentat-map -g mentat-map -m 0750 /var/lib/mentat-map/assets /etc/mentat-map
+# the read-only Console key (maps:read + realtime:read, NOT players:read), one line:
+install -o mentat-map -g mentat-map -m 0400 /dev/stdin /etc/mentat-map/api.key   # paste the dak_ key, then Ctrl-D
+git clone https://github.com/Project-Arrakis/mentat /opt/mentat && cd /opt/mentat && npm ci --omit=dev
+scripts/sync-map-assets.sh <console>/web/public/images/maps /var/lib/mentat-map/assets
+cat >/etc/mentat-map.env <<EOF2
+MENTAT_MAP_CONSOLE_URL=http://127.0.0.1:8088
+MENTAT_MAP_API_KEY_FILE=/etc/mentat-map/api.key
+MENTAT_MAP_HOST=<MAP_VM_IP>
+MENTAT_MAP_PORT=3102
+MENTAT_MAP_ASSETS_DIR=/var/lib/mentat-map/assets
+MENTAT_MAP_CLIENT_IP_HEADER=cf-connecting-ip
+EOF2
+chmod 0640 /etc/mentat-map.env && chgrp mentat-map /etc/mentat-map.env
+cp systemd/mentat-map.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now mentat-map
+curl -s http://<MAP_VM_IP>:3102/healthz        # {"ok":true}
+```
+
+Firewall port 3102 on that VM so **only the Proxmox host** can reach it (for example `ufw allow from 192.168.68.127 to any port 3102 proto tcp`). The service is not meant to be reachable from anywhere else.
+
+**In Cloudflare** (the dashboard, since the tunnel is dashboard-managed): Zero Trust, Networks, Tunnels, `acp-console`, Public Hostname, add `kynes.darkdante.org` with service `http://<MAP_VM_IP>:3102`. Adding the public hostname creates the DNS record. Check with `journalctl -u cloudflared` on the Proxmox host.
+
+**Home page:** set the `MNEMONIC_MAP_URL` repository variable of `mentat-link` to `https://kynes.darkdante.org/`, then re-run its deploy.
+
+**Roll back:** `systemctl disable --now mentat-map`, remove the public hostname, and clear `MNEMONIC_MAP_URL`. Nothing else depends on it.
 
 ## Try it without a game server
 
