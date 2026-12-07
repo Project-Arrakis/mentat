@@ -20,3 +20,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y bats age
       - run: npm ci
       - run: npm run check
+
+  picture-size:
+    permissions:
+      contents: read
+    uses: Project-Arrakis/.github/.github/workflows/reusable-picture-size.yml@1879bfcdc6acb90157225ee26b9c795fa6c969f8 # merge commit of Project-Arrakis/.github#14
+    with:
+      tools-ref: 1879bfcdc6acb90157225ee26b9c795fa6c969f8

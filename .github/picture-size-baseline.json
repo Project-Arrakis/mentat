@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "path": "assets/bot-banner-960.png",
+      "sha256": "dc01b3ac1a44ac86c3056ba462500efbc531bbf1dff206e688105b6311acb19d",
+      "bytes": 765953,
+      "reason": "present when the picture-size guard was added; shrink it or record the decision"
+    },
+    {
+      "path": "assets/bot-banner-docs.png",
+      "sha256": "5a9f2061dd7cceb020be89c939b33478c76f4192984f41433dc2158f66b2c895",
+      "bytes": 1989362,
+      "reason": "present when the picture-size guard was added; shrink it or record the decision"
+    },
+    {
+      "path": "assets/bot-banner.png",
+      "sha256": "ecc3e663c6dab5a571f6786ad3d5133d0613cb95d611cee6f3b575ebf1f9b66e",
+      "bytes": 2064523,
+      "reason": "present when the picture-size guard was added; shrink it or record the decision"
+    },
+    {
+      "path": "assets/bot-icon-1024.png",
+      "sha256": "0567c1ac91bcdd8f26aae90a894c2a435ddb04378cebe2acc4650b721f951057",
+      "bytes": 1351164,
+      "reason": "present when the picture-size guard was added; shrink it or record the decision"
+    },
+    {
+      "path": "assets/bot-icon-256.png",
+      "sha256": "39fd61312d7a89193f75ccfffe94d71d8a77903d361a55c8a57aad0679972fa9",
+      "bytes": 108460,
+      "reason": "present when the picture-size guard was added; shrink it or record the decision"
+    }
+  ]
+}
