@@ -25,6 +25,7 @@ const STATE_TTL_MS = 10 * 60_000;
 const NONCE_WINDOW_MS = 5 * 60_000;
 const MAX_NONCES = 10_000; // reserved nonces held at once
 const MAX_STEAM_CALLS_PER_MIN = 60; // calls to Steam, from every visitor together
+const MAX_REVOKED = 10_000; // signed-out sessions remembered until they would have expired anyway
 
 export class AuthError extends Error {
   constructor(reason) {
@@ -51,7 +52,7 @@ export function parseCookies(header) {
   return out;
 }
 
-export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Date.now, fetchImpl = globalThis.fetch, steamEndpoint = STEAM_ENDPOINT }) {
+export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, notBefore = 0, now = Date.now, fetchImpl = globalThis.fetch, steamEndpoint = STEAM_ENDPOINT }) {
   const origin = new URL(publicUrl).origin;
   const secure = origin.startsWith("https:");
   const prefix = secure ? "__Host-" : "";
@@ -59,6 +60,7 @@ export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Da
   const STATE_COOKIE = `${prefix}kynes_state`;
   const usedNonces = new Map(); // nonce -> expiry
   const steamCalls = []; // times of recent calls to Steam
+  const revoked = new Map(); // session id -> its expiry: a signed-out session stays dead even if its cookie was copied
 
   function mac(purpose, body) {
     return b64(createHmac("sha256", secret).update(`${purpose}.${body}`).digest());
@@ -90,9 +92,20 @@ export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Da
 
   function session(req) {
     const payload = verify("session", parseCookies(req.headers.cookie)[SESSION_COOKIE]);
-    return payload && /^[0-9a-f]{64}$/.test(payload.h || "") && typeof payload.c === "string"
-      ? { accountHash: payload.h, csrf: payload.c, exp: payload.exp }
-      : null;
+    if (!payload || !/^[0-9a-f]{64}$/.test(payload.h || "") || typeof payload.c !== "string") return null;
+    // Sessions made before the operator's "not before" time are refused (a way to sign everyone out without rotating the secret).
+    if (!Number.isFinite(payload.i) || payload.i < notBefore) return null;
+    if (revoked.has(payload.c)) return null;
+    return { accountHash: payload.h, csrf: payload.c, exp: payload.exp };
+  }
+
+  // Sign this session out for good on the server side, not only in the browser.
+  function revoke(s) {
+    if (!s) return;
+    const t = now();
+    for (const [id, exp] of revoked) if (exp <= t) revoked.delete(id);
+    if (revoked.size >= MAX_REVOKED) revoked.delete(revoked.keys().next().value);
+    revoked.set(s.csrf, s.exp);
   }
 
   function beginLogin() {
@@ -175,7 +188,7 @@ export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Da
     if (!text.split(/\r?\n/).includes("is_valid:true")) throw new AuthError("not confirmed");
 
     const exp = now() + ttlMs;
-    const token = sign("session", { h: hashSteamId(claimed[1]), c: randomBytes(16).toString("hex"), exp });
+    const token = sign("session", { h: hashSteamId(claimed[1]), c: randomBytes(16).toString("hex"), i: now(), exp });
     return { setCookie: [cookie(SESSION_COOKIE, token, Math.floor(ttlMs / 1000)), expire(STATE_COOKIE)] };
   }
 
@@ -185,7 +198,7 @@ export function createAuth({ publicUrl, secret, ttlMs = 12 * 3_600_000, now = Da
   }
 
   return {
-    origin, session, beginLogin, finishLogin, allowsLogout,
+    origin, session, beginLogin, finishLogin, allowsLogout, revoke,
     clearCookies: () => [expire(SESSION_COOKIE), expire(STATE_COOKIE)],
     clearState: () => [expire(STATE_COOKIE)]
   };

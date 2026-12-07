@@ -26,12 +26,13 @@ export function createConsoleClient({ baseUrl, apiKey, fetchImpl = globalThis.fe
   }
 
   return {
-    async getJson(path, query) {
+    // extraHeaders: for values that must not sit in the URL (URLs reach logs); the key header cannot be overridden.
+    async getJson(path, query, extraHeaders) {
       let response;
       try {
         response = await fetchImpl(target(path, query), {
           method: "GET",
-          headers: headers("application/json"),
+          headers: { ...(extraHeaders || {}), ...headers("application/json") },
           redirect: "error",
           signal: AbortSignal.timeout(timeoutMs)
         });

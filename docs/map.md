@@ -33,7 +33,7 @@ Privacy is built in, not filtered at the last moment:
 4. **Publish it** on its own hostname through the Cloudflare Tunnel (see the deploy runbook below; the tunnel runs on the Proxmox host, so the service listens on the VM's LAN address). Set `MENTAT_MAP_CLIENT_IP_HEADER=cf-connecting-ip` so the per-address limit sees visitors, not the tunnel. The game host itself is **not** exposed to the internet.
 5. **Light up the home-page card:** set the `MNEMONIC_MAP_URL` repository variable of `mentat-link` to the map's https address. Until then the card says "Coming soon" and is not a link.
 
-The service reaches the Console over the private network. Plain `http` to the Console is accepted only for a loopback, private-range or internal host name, because the key travels in it; anything else must be `https`.
+The service reaches the Console over the private network. Plain `http` to the Console is accepted only for a loopback, private-range or internal host name, because the key travels in it; anything else must be `https`. Better still, pin the link: see "Encrypted private links" below.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -55,6 +55,19 @@ The service reaches the Console over the private network. Plain `http` to the Co
 | `MENTAT_MAP_FEED_KINDS` | `field,ship` | which feed kinds are accepted |
 | `MENTAT_MAP_PUBLIC_URL` / `MENTAT_MAP_SESSION_SECRET_FILE` / `MENTAT_MAP_OWNED_KEY_FILE` | none | optional Steam sign-in, all three together, see "Sign-in" below |
 | `MENTAT_MAP_SESSION_HOURS` | `12` | how long a sign-in lasts (1 to 168) |
+| `MENTAT_MAP_SESSIONS_NOT_BEFORE` | none | a date such as `2026-12-07T08:00:00Z`; sign-ins made before it are refused (signs everyone out without rotating the secret) |
+| `MENTAT_MAP_CONSOLE_CERT_FILE` / `MENTAT_MAP_FEED_CERT_FILE` | none | pins the Console link / the feed link to the certificate(s) in the file (public PEM, 1 to 4): https and TLS 1.3 only, nothing else trusted |
+| `MENTAT_MAP_REQUIRE_TLS` | off | `1` refuses plain http on both links (a pin is then optional) |
+
+## Encrypted private links (TLS 1.3, pinned certificate)
+
+The bearer tokens on the two private links (map service to Console, map service to feed reader) can travel inside TLS instead of plain http. A **pin** makes the link trust one certificate only: set `MENTAT_MAP_CONSOLE_CERT_FILE` (and `MENTAT_MAP_FEED_CERT_FILE`) to a file holding the server's certificate in PEM (public, not secret). Then the service
+
+- uses **https and TLS 1.3 only** on that link and refuses a plain-http address at start;
+- trusts **only the pinned certificate(s)**, not the system store: a normally signed certificate for the same address is refused, and so is any other certificate, before the token is sent;
+- refuses to start when the pin file holds a private key, no certificate, or an expired certificate.
+
+Making the certificate is an operator step on the server that will present it (nothing in this repository runs it). For example, one that lasts a year and names the server by address: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout server.key -out server.crt -days 365 -subj "/CN=<SERVER_NAME>" -addext "subjectAltName=IP:<SERVER_IP>"`, with the key mode 0400 and kept on that server, and `server.crt` copied to the map service host. **Rotation:** put the new certificate in the pin file beside the old one, switch the server over, then remove the old one. Plan the renewal before the date: an expired pin stops the service from starting, on purpose.
 
 ## Sign-in: your own bases and vehicles
 
@@ -63,12 +76,11 @@ Optional. Off unless all three settings are present. The public map stays anonym
 How it works:
 
 1. **Sign in with Steam** sends the visitor to Steam's own OpenID page. Steam sends them back with signed fields; this service asks Steam to confirm them (`check_authentication`), checks the address, the nonce (fresh, used once) and that the login was started from the same browser (a signed, short-lived state cookie).
-2. The 17-digit id is hashed (SHA-256) at once and dropped. The hash is a **pseudonym, not anonymisation**: SteamID64 values come from a small space, so anyone who holds a hash can recover the id by trying them all. That is why the hash is never logged, never shown to the browser and goes only to the Console; a keyed hash (HMAC with a secret shared with the Console) and carrying it in a header instead of the query string are tracked as hardening. The session is one signed, `HttpOnly`, `SameSite=Lax` cookie holding the hash, a random CSRF token and an expiry. No profile name, avatar or friend data is read or kept.
-3. The page asks `/api/map/owned`. The service takes the hash **from the cookie only** (a hash in the query, header or body is ignored), asks the Console `GET /api/map/owned?accountHash=` with its **own key** (`ownedmap:read`, a different key from the public one), and answers only that session: positions and names of rank-1 owned bases and vehicles, copied field by field. Nothing is stored on disk or logged; answers are cached in memory for 20 seconds.
-4. **Sign out** is the one POST this service accepts. It needs the CSRF token (header `x-kynes-csrf`) and this site's own `Origin`.
+2. The 17-digit id is hashed (SHA-256) at once and dropped. The hash is a **pseudonym, not anonymisation**: SteamID64 values come from a small space, so anyone who holds a hash can recover the id by trying them all. That is why the hash is never logged, never shown to the browser and goes only to the Console; the hash goes to the Console in a request header, never in a URL (URLs reach logs); a keyed hash (HMAC with a secret shared with the Console) is tracked as hardening because it needs a new Console secret. The session is one signed, `HttpOnly`, `SameSite=Lax` cookie holding the hash, a random CSRF token and an expiry. No profile name, avatar or friend data is read or kept.
+3. The page asks `/api/map/owned`. The service takes the hash **from the cookie only** (a hash in the query, header or body is ignored), asks the Console `GET /api/map/owned` with the hash in the `x-account-hash` header and its **own key** (`ownedmap:read`, a different key from the public one), and answers only that session: positions and names of rank-1 owned bases and vehicles, copied field by field. Nothing is stored on disk or logged; answers are cached in memory for 20 seconds.
+4. **Sign out** is the one POST this service accepts. It needs the CSRF token (header `x-kynes-csrf`) and this site's own `Origin`. Signing out also **revokes the session on the server** until it would have expired, so a copied cookie stops working (the list is held in memory; a restart forgets it, and the cookie's own expiry then bounds it: use `MENTAT_MAP_SESSIONS_NOT_BEFORE` or rotate the secret to cut everyone off at once).
 
-Settings: `MENTAT_MAP_PUBLIC_URL` is the bare https address of the public page (Steam sends the visitor back there); `MENTAT_MAP_SESSION_SECRET_FILE` holds one random secret of 32 or more characters (`openssl rand -base64 48 | tr -d '
-' > secret; chmod 0400`); `MENTAT_MAP_OWNED_KEY_FILE` holds a Console key whose only scope is `ownedmap:read`. The service refuses to start if the owned key equals the public key. Rotating the secret signs everyone out.
+Settings: `MENTAT_MAP_PUBLIC_URL` is the bare https address of the public page (Steam sends the visitor back there); `MENTAT_MAP_SESSION_SECRET_FILE` holds one random secret of 32 or more characters (`openssl rand -base64 48 | tr -d '\n' > secret; chmod 0400`); `MENTAT_MAP_OWNED_KEY_FILE` holds a Console key whose only scope is `ownedmap:read`. The service refuses to start if the owned key equals the public key. Rotating the secret signs everyone out.
 
 The Console route comes from the Console change that adds `ownedmap:read` (not part of `maps:read`, so the public key never gains it). Create the key in the Console's API-key screen with that one scope.
 

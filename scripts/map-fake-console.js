@@ -154,7 +154,7 @@ export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", owned
   const sourceIndex = (map) => Object.keys(BOUNDS).indexOf(map);
   const snap = () => ({ gen: 1, t: Date.now(), sources, objects: world.map((o) => ({ i: o.i, k: o.k, c: o.c, s: sourceIndex(o.map), x: o.x, y: o.y, z: o.z })) });
   const clients = new Set();
-  const state = { down: false, rejectKey: false, ownedAsks: [] };
+  const state = { down: false, rejectKey: false, ownedAsks: [], ownedUrls: [] };
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
@@ -165,8 +165,10 @@ export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", owned
       return res.end('{"error":"unauthorized"}');
     }
     if (url.pathname === "/api/map/owned") {
-      state.ownedAsks.push(url.searchParams.get("accountHash"));
-      const hash = String(url.searchParams.get("accountHash") || "");
+      // Like the real Console: the hash comes in the x-account-hash header only (a URL would reach logs); a query value is not read.
+      const hash = String(req.headers["x-account-hash"] || "");
+      state.ownedAsks.push(hash);
+      state.ownedUrls.push(req.url);
       if (!/^[0-9a-f]{64}$/.test(hash)) { res.writeHead(400, { "content-type": "application/json" }); return res.end('{"error":"bad hash"}'); }
       const id = Object.keys(FAKE_OWNED).find((s) => sha256Hex(s) === hash);
       res.writeHead(200, { "content-type": "application/json" });

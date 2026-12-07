@@ -45,7 +45,8 @@ export function createOwnedSource({ client, cacheMs = 20_000, now = Date.now }) 
     async get(accountHash) {
       const hit = cache.get(accountHash);
       if (hit && now() - hit.at < cacheMs) return hit.value;
-      const value = sanitizeOwned(await client.getJson("/api/map/owned", { accountHash }));
+      // The hash goes in a header, never the URL: URLs end up in proxy and access logs.
+      const value = sanitizeOwned(await client.getJson("/api/map/owned", undefined, { "x-account-hash": accountHash }));
       if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value);
       cache.set(accountHash, { at: now(), value });
       return value;

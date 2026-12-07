@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { loadMapConfig, MapConfigError } from "../src/map/config.js";
+import { loadMapConfig, MapConfigError, parseNotBefore } from "../src/map/config.js";
 import { createConsoleClient } from "../src/map/consoleClient.js";
 import { createRealtimeHub } from "../src/map/realtimeHub.js";
 import { createStaticStore } from "../src/map/staticStore.js";
@@ -21,7 +21,7 @@ const ALICE = "76561190000000001";
 const BOB = "76561190000000002";
 
 // Everything on a throwaway port: the fake Console, a stand-in for Steam, and the map service.
-async function harness(t, { steamAnswer = "ns:http://specs.openid.net/auth/2.0\nis_valid:true\n", ownedClientKey = OWNED_KEY, signIn = true, ttlMs } = {}) {
+async function harness(t, { steamAnswer = "ns:http://specs.openid.net/auth/2.0\nis_valid:true\n", ownedClientKey = OWNED_KEY, signIn = true, ttlMs, notBefore } = {}) {
   const fake = await startFakeConsole({ port: 0, tickMs: 50 });
   const client = createConsoleClient({ baseUrl: fake.url, apiKey: PUBLIC_KEY });
   const hub = createRealtimeHub({ client, allowedKinds: ["worm"], feedKinds: [], pushHz: 2 });
@@ -32,7 +32,7 @@ async function harness(t, { steamAnswer = "ns:http://specs.openid.net/auth/2.0\n
   const base = `http://127.0.0.1:${server.address().port}`;
   const auth = signIn
     ? createAuth({
-      publicUrl: base, secret: SECRET, ttlMs,
+      publicUrl: base, secret: SECRET, ttlMs, notBefore,
       fetchImpl: async (url, init) => { steam.asked.push({ url: String(url), body: String(init.body) }); return new Response(steam.answer, { status: 200 }); }
     })
     : null;
@@ -141,6 +141,8 @@ test("sign-in: each player sees only their own places, and the browser cannot ch
   // The Console was only ever asked about the two signed-in hashes.
   assert.deepEqual([...new Set(h.fake.state.ownedAsks)].sort(), [sha256Hex(ALICE), sha256Hex(BOB)].sort());
   assert.ok(h.fake.state.ownedAsks.every((x) => /^[0-9a-f]{64}$/.test(x)));
+  // The hash travelled in a header: no URL the Console saw carried it.
+  assert.ok(h.fake.state.ownedUrls.length > 0 && h.fake.state.ownedUrls.every((u) => u === "/api/map/owned"));
   // Only the fields we list come through.
   for (const p of a.points) assert.deepEqual(Object.keys(p).sort(), ["id", "kind", "map", "name", "x", "y", "z"]);
 });
@@ -245,6 +247,25 @@ test("sign-out: a POST needs the CSRF token and this site's own Origin; nothing 
   const ok = await post({ origin: h.base, "x-kynes-csrf": me.csrf });
   assert.equal(ok.status, 200);
   assert.ok(ok.headers.getSetCookie().some((c) => /^kynes_session=;/.test(c) && /Max-Age=0/.test(c)));
+  // Signing out is real on the server: a copy of the old cookie no longer works, though it has not expired.
+  assert.equal((await fetch(`${h.base}/api/map/owned`, { headers: { cookie } })).status, 401);
+  assert.deepEqual(await (await fetch(`${h.base}/api/map/me`, { headers: { cookie } })).json(), { enabled: true, signedIn: false });
+});
+
+test("a not-before time signs out every session made before it, and keeps later ones", async (t) => {
+  const old = await harness(t, { notBefore: Date.now() + 3_600_000 });
+  const a = await signIn(old, ALICE);
+  assert.equal((await fetch(`${old.base}/api/map/owned`, { headers: { cookie: a.cookie } })).status, 401);
+  const fresh = await harness(t, { notBefore: Date.now() - 3_600_000 });
+  const b = await signIn(fresh, ALICE);
+  assert.equal((await fetch(`${fresh.base}/api/map/owned`, { headers: { cookie: b.cookie } })).status, 200);
+});
+
+test("config: the not-before time is a date or empty", () => {
+  assert.equal(parseNotBefore(""), 0);
+  assert.equal(parseNotBefore("2026-12-07T08:00:00Z"), Date.parse("2026-12-07T08:00:00Z"));
+  assert.throws(() => parseNotBefore("tomorrow"), /MENTAT_MAP_SESSIONS_NOT_BEFORE/);
+  assert.throws(() => parseNotBefore("12345"), /MENTAT_MAP_SESSIONS_NOT_BEFORE/);
 });
 
 test("sign-in off: no sign-in routes exist and POST stays refused", async (t) => {

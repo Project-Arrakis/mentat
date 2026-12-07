@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { SecretFileError, createSecretReader } from "./secretFile.js";
+import { PinError, loadPins } from "./pinnedFetch.js";
 
 // A secret reader that fails with a config error that says why (an age problem), and with the plain
 // "could not be read" otherwise.
@@ -142,6 +143,15 @@ export function readSecret(file, readFile = readFileSync) {
   return text;
 }
 
+// Sessions issued before this time are refused: an ISO date such as 2026-12-07T08:00:00Z. Empty means no cut-off.
+export function parseNotBefore(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return 0;
+  const t = Date.parse(raw);
+  if (!/^\d{4}-\d{2}-\d{2}/.test(raw) || !Number.isFinite(t)) throw new MapConfigError("MENTAT_MAP_SESSIONS_NOT_BEFORE must be a date such as 2026-12-07T08:00:00Z.");
+  return t;
+}
+
 export function parsePublicUrl(value) {
   let url;
   try { url = new URL(String(value || "")); } catch { throw new MapConfigError("MENTAT_MAP_PUBLIC_URL must be an absolute https address, such as https://kynes.example.org."); }
@@ -152,8 +162,26 @@ export function parsePublicUrl(value) {
   return url.origin;
 }
 
-export function loadMapConfig(env = process.env, { readFile = createSecretReader(env) } = {}) {
+// A link is "pinned" when its certificate file is set: https only, TLS 1.3 only, and only that certificate is trusted
+// (see pinnedFetch.js). MENTAT_MAP_REQUIRE_TLS=1 refuses plain http on both links even without a pin.
+function linkTls(name, url, certFile, requireTls, readPlain) {
+  const file = String(certFile || "").trim();
+  if ((file || requireTls) && url.protocol !== "https:") {
+    throw new MapConfigError(`${name} must be an https address when a certificate pin or MENTAT_MAP_REQUIRE_TLS is set.`);
+  }
+  if (!file) return null;
+  try {
+    return loadPins(file, { readFile: readPlain });
+  } catch (error) {
+    if (error instanceof PinError) throw new MapConfigError(`${name}: ${error.message}`);
+    throw error;
+  }
+}
+
+export function loadMapConfig(env = process.env, { readFile = createSecretReader(env), readPlain = readFileSync } = {}) {
   const consoleUrl = parseConsoleUrl(env.MENTAT_MAP_CONSOLE_URL);
+  const requireTls = /^(1|true|yes)$/i.test(String(env.MENTAT_MAP_REQUIRE_TLS || "").trim());
+  const consolePins = linkTls("MENTAT_MAP_CONSOLE_URL", consoleUrl, env.MENTAT_MAP_CONSOLE_CERT_FILE, requireTls, readPlain);
   const apiKey = readApiKey(env.MENTAT_MAP_API_KEY_FILE, readFile);
   const host = String(env.MENTAT_MAP_HOST || "127.0.0.1").trim();
   const publicKinds = list(env.MENTAT_MAP_PUBLIC_KINDS, DEFAULT_PUBLIC_KINDS, REALTIME_KINDS, "MENTAT_MAP_PUBLIC_KINDS");
@@ -165,8 +193,10 @@ export function loadMapConfig(env = process.env, { readFile = createSecretReader
   let feed = null;
   if (feedRaw) {
     if (!env.MENTAT_MAP_FEED_TOKEN_FILE) throw new MapConfigError("MENTAT_MAP_FEED_TOKEN_FILE is required when MENTAT_MAP_FEED_URL is set.");
+    const feedUrl = parseServiceUrl(feedRaw, "MENTAT_MAP_FEED_URL");
     feed = {
-      url: parseServiceUrl(feedRaw, "MENTAT_MAP_FEED_URL").href,
+      url: feedUrl.href,
+      pins: linkTls("MENTAT_MAP_FEED_URL", feedUrl, env.MENTAT_MAP_FEED_CERT_FILE, requireTls, readPlain),
       token: readFeedToken(env.MENTAT_MAP_FEED_TOKEN_FILE, readFile),
       kinds: list(env.MENTAT_MAP_FEED_KINDS, FEED_KINDS, FEED_KINDS, "MENTAT_MAP_FEED_KINDS")
     };
@@ -182,7 +212,8 @@ export function loadMapConfig(env = process.env, { readFile = createSecretReader
       publicUrl: parsePublicUrl(signInSet[0]),
       secret: readSecret(signInSet[1], readFile),
       ownedKey,
-      sessionHours: int(env.MENTAT_MAP_SESSION_HOURS, 12, { min: 1, max: 168, name: "MENTAT_MAP_SESSION_HOURS" })
+      sessionHours: int(env.MENTAT_MAP_SESSION_HOURS, 12, { min: 1, max: 168, name: "MENTAT_MAP_SESSION_HOURS" }),
+      notBefore: parseNotBefore(env.MENTAT_MAP_SESSIONS_NOT_BEFORE)
     };
   }
   return {
@@ -191,6 +222,7 @@ export function loadMapConfig(env = process.env, { readFile = createSecretReader
     host,
     port: int(env.MENTAT_MAP_PORT, 3102, { min: 1, max: 65535, name: "MENTAT_MAP_PORT" }),
     consoleUrl: consoleUrl.href,
+    consolePins,
     apiKey,
     assetsDir: String(env.MENTAT_MAP_ASSETS_DIR || "").trim(),
     // Optional JSON file of extra fixed places (see docs/map.md). Same sanitiser as the Console's rows.

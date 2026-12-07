@@ -314,7 +314,15 @@ test("server: routes, headers, and what the public can and cannot ask for", asyn
   assert.equal(res.status, 200);
   let text = "";
   const decoder = new TextDecoder();
-  for await (const chunk of res.body) { text += decoder.decode(chunk, { stream: true }); if (text.includes("event: snap") && text.includes('"k":"field"')) break; }
+  // Read with a reader and keep the first stream OPEN until the check below: leaving a for-await loop cancels the body and
+  // closes the socket, and then whether the per-address slot is already free depends on timing.
+  const reader = res.body.getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+    if (text.includes("event: snap") && text.includes('"k":"field"')) break;
+  }
   assert.ok(!/"k":"(player|vehicle)"/.test(text));
   assert.ok(/"k":"worm"/.test(text));
   // A second stream from the same address is refused (limit 1 per address).

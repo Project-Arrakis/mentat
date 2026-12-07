@@ -106,7 +106,9 @@ export function createMapApp({ config, hub, store, auth = null, owned = null, no
     });
     app.post("/auth/logout", (req, res) => {
       noStore(res);
-      if (!auth.allowsLogout(req, auth.session(req))) return res.status(403).json({ error: "refused" });
+      const current = auth.session(req);
+      if (!auth.allowsLogout(req, current)) return res.status(403).json({ error: "refused" });
+      auth.revoke(current);
       res.setHeader("set-cookie", auth.clearCookies());
       return res.json({ ok: true });
     });
