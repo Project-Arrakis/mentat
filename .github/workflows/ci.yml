@@ -24,6 +24,6 @@ jobs:
   picture-size:
     permissions:
       contents: read
-    uses: Project-Arrakis/.github/.github/workflows/reusable-picture-size.yml@71b3af404b13649f37f7edbc9c0974ff54bab2cf # PR #14 head, re-pin at the merge commit after it merges
+    uses: Project-Arrakis/.github/.github/workflows/reusable-picture-size.yml@1879bfcdc6acb90157225ee26b9c795fa6c969f8 # merge commit of Project-Arrakis/.github#14
     with:
-      tools-ref: 71b3af404b13649f37f7edbc9c0974ff54bab2cf
+      tools-ref: 1879bfcdc6acb90157225ee26b9c795fa6c969f8
