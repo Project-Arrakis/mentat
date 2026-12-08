@@ -396,13 +396,9 @@ test("feed source: the 45 s watchdog is satisfied by ping comments and trips on 
   const timers = { setInterval: (fn) => { tick = fn; return 1; }, clearInterval() {}, setTimeout() {} };
   const { hub } = wormOnlyHub();
   const client = { openStream: async (_path, { signal }) => ({ body: (async function* body() {
-    yield Buffer.from(": hello, worm-only
-
-");
+    yield Buffer.from(": hello, worm-only\n\n");
     await new Promise((resolve) => { sendPing = resolve; });
-    yield Buffer.from(": ping
-
-"); // a comment only, no event
+    yield Buffer.from(": ping\n\n"); // a comment only, no event
     await new Promise((resolve) => signal.addEventListener("abort", resolve));
   })() }) };
   const source = createFeedSource({ client, hub, now: () => clock, timers });
