@@ -40,10 +40,12 @@ export const DEFAULT_PUBLIC_KINDS = Object.freeze(["worm", "storm", "coriolis", 
 
 // What the optional second source (the kynes-feed reader on the game host,
 // see docs/map.md "Feed contract") may add. States are allow-listed too.
-export const FEED_KINDS = Object.freeze(["field", "ship"]);
+export const FEED_KINDS = Object.freeze(["field", "ship", "worm"]);
 export const FEED_STATES = Object.freeze({
   field: Object.freeze(["pre", "bloom", "post"]),
-  ship: Object.freeze(["falling", "landed", "waiting"])
+  ship: Object.freeze(["falling", "landed", "waiting"]),
+  // A worm breach: its whole lifecycle, and nothing about why (see web/js/breach.js).
+  worm: Object.freeze(["breaching", "breached", "gone"])
 });
 
 const KEY_PATTERN = /^dak_[0-9a-f]{8}_[A-Za-z0-9_-]+$/;

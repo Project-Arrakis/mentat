@@ -175,6 +175,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .live.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); box-shadow: 0 0 14px var(--glow); }
 .scrub { flex: 1; position: relative; min-width: 0; }
 .scrub input { display: block; width: 100%; accent-color: var(--accent); margin: 0; }
+.scrub-marks { position: absolute; left: 8px; right: 8px; top: 0; height: 16px; pointer-events: none; }
+.scrub-marks i { position: absolute; top: 2px; bottom: 2px; width: 3px; margin-left: -1px; border-radius: 1px; background: var(--accent); opacity: .85; }
 .scrub-ticks { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ink-2); font-family: var(--mono); }
 .scrub-ticks span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .future { font-family: var(--mono); font-size: 13px; color: var(--ink-2); white-space: nowrap; padding-left: 12px; border-left: 1px solid var(--line); }
@@ -303,6 +305,8 @@ kbd { display: inline-block; min-width: 24px; padding: 1px 6px; text-align: cent
   .live { min-width: 64px; padding: 0 12px; }
   #play-btn { width: 44px; padding: 0; }
   .scrub input { height: 44px; }
+  .scrub-marks { height: 44px; }
+  .scrub-marks i { top: 8px; bottom: 8px; }
   .scrub-ticks { margin-top: -17px; position: relative; pointer-events: none; padding: 0 4px; }
   .mobile-nav { display: flex; gap: 8px; flex: none; }
   .mobile-nav button { flex: 1; min-height: 44px; background: var(--chip); border: 1px solid var(--line); border-radius: 999px; font-size: 14px; letter-spacing: .04em; }

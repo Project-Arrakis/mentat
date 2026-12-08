@@ -119,8 +119,21 @@ const FEED_SITES = [
   ["DeepDesert", "medium", 466300, -85300, 150]
 ];
 const FEED_SHIPS = [["HaggaBasin", -20000, 90000, 20], ["DeepDesert", -34500, 726600, 100]];
+// Worm breaches (invented sites): breaching 0-22 s, breached to 70 s, gone to 75 s, then absent, on a 120 s cycle.
+const FEED_BREACHES = [["DeepDesert", -310000, 215000, 0], ["DeepDesert", 640000, -420000, 40], ["HaggaBasin", -88000, 61000, 80]];
+export function breachSnap(at = Date.now()) {
+  const sec = Math.floor(at / 1000);
+  const out = [];
+  FEED_BREACHES.forEach(([map, x, y, off], n) => {
+    const cycle = Math.floor((sec + off) / 120);
+    const p = (sec + off) % 120;
+    const [state, began] = p < 22 ? ["breaching", 0] : p < 70 ? ["breached", 22] : p < 75 ? ["gone", 70] : [null, 0];
+    if (state) out.push({ k: "worm", map, id: `breach-${n}-${cycle}`, state, x, y, at: sec - (p - began) });
+  });
+  return out;
+}
 export function feedSnap(at = Date.now()) {
-  const objects = [];
+  const objects = [...breachSnap(at)];
   FEED_SITES.forEach(([map, c, x, y, off], n) => {
     const p = ((at / 1000) + off) % 600;
     const base = { i: `field:${n}`, k: "field", map, c, x, y, z: 2000 };
@@ -147,7 +160,8 @@ export const FAKE_OWNED = {
 };
 export const sha256Hex = (s) => createHash("sha256").update(String(s)).digest("hex");
 
-export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", ownedKey = "dak_11111111_fakeowned", host = "127.0.0.1", tickMs = 200 } = {}) {
+export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", ownedKey = "dak_11111111_fakeowned", host = "127.0.0.1", tickMs = 200, feed = feedSnap } = {}) {
+  // `feed` stands in for the feed reader's snapshot, so a test can stage exactly what the page should see.
   const world = makeWorld();
   const r = rng(7);
   const sources = Object.values(BOUNDS).map((b, index) => ({ map: b.realtime, partition: index + 1, ready: true, n: 0 }));
@@ -197,7 +211,7 @@ export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", owned
     }
     if (url.pathname === "/feed/v1/stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
-      const send = () => res.write(`event: snap\ndata: ${JSON.stringify(feedSnap())}\n\n`);
+      const send = () => res.write(`event: snap\ndata: ${JSON.stringify(feed())}\n\n`);
       send();
       const iv = setInterval(send, 2000);
       req.on("close", () => clearInterval(iv));

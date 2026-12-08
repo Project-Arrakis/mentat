@@ -12,10 +12,15 @@ import { MAPS, mapKeyForRealtime, mapKeyForFeed } from "./catalog.js";
 import { FEED_KINDS, FEED_STATES } from "./config.js";
 import { createHistory } from "./history.js";
 import { createChronicle } from "./chronicle.js";
+import { validateBreach } from "./web/js/breach.js";
 
 const STALE_AFTER_MS = 30_000;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
+// A breach lives about 105 s on the page (see web/js/breach.js); the feed's word is not trusted past 3 minutes.
+const BREACH_MAX_AGE_MS = 180_000;
+const BREACH_MAX_SKEW_MS = 60_000;
+const MAX_BREACHES = 200;
 
 const round = (n) => Math.round(n);
 
@@ -47,6 +52,7 @@ export function createRealtimeHub({
   let feedConnected = false;
   let feedReason = feedAllowed.size ? "starting" : "off";
   let feedAt = 0;
+  let lastRejectLog = -Infinity;
   const history = createHistory({ minutes: historyMinutes });
   const chronicle = createChronicle();
   const index = new Map(); // id -> object
@@ -181,7 +187,22 @@ export function createRealtimeHub({
   // Everything is re-validated here; the feed is trusted to be ours, not to be tidy.
   function ingestFeed(payload) {
     const next = new Map();
+    const t0 = now();
+    let rejected = 0;
+    let breaches = 0;
     for (const o of Array.isArray(payload?.objects) ? payload.objects : []) {
+      if (o && o.k === "worm") {
+        // A worm breach: validated against the allow-listed key set, so nothing but
+        // its lifecycle, its place and its time can come through. Held under its own kind
+        // ("breach") so it can never be mistaken for the Console's roaming worms.
+        const b = feedAllowed.has("worm") ? validateBreach(o) : null;
+        const m = b ? mapKeyForFeed(b.map) : null;
+        if (!b || !m) { rejected += 1; continue; }
+        const ageMs = t0 - b.at * 1000;
+        if (ageMs > BREACH_MAX_AGE_MS || ageMs < -BREACH_MAX_SKEW_MS || ++breaches > MAX_BREACHES || next.size >= maxObjects) continue;
+        next.set(`w:${b.id}`, { i: `w:${b.id}`, k: "breach", c: "", m, x: round(b.x), y: round(b.y), z: 0, st: b.state, e: b.at * 1000, f: -1 });
+        continue;
+      }
       if (!o || !feedAllowed.has(o.k) || !FEED_STATES[o.k].includes(o.st)) continue;
       const m = mapKeyForFeed(o.map);
       const x = Number(o.x);
@@ -198,6 +219,7 @@ export function createRealtimeHub({
         f: Number.isFinite(f) ? Math.round(Math.min(1, Math.max(0, f)) * 1000) / 1000 : -1
       });
     }
+    if (rejected && t0 - lastRejectLog >= 60_000) { lastRejectLog = t0; log("map.feed.rejected", { objects: rejected }); }
     for (const [id, o] of next) {
       const old = index.get(id);
       if (!old || old.m !== o.m || old.st !== o.st || old.e !== o.e || old.f !== o.f || old.x !== o.x || old.y !== o.y) membership.add(o.m);

@@ -27,6 +27,7 @@ export const CATEGORIES = {
   field: { label: "Spice Blows (live)", short: "Blowing now", color: "#ffb347", landmark: true, group: "Spice", live: true },
   ship: { label: "Fallen Ships", short: "Fallen ships", color: "#d9e2e8", landmark: true, group: "Destinations", live: true },
   worm: { label: "Sandworms", short: "Worms", color: "#ff6a3d", landmark: true, group: "Live", live: true },
+  breach: { label: "Worm breaches", short: "Breaches", color: "#ff6a3d", landmark: false, group: "Live", live: true },
   storm: { label: "Sandstorms", short: "Storms", color: "#e0b070", landmark: true, group: "Live", live: true },
   coriolis: { label: "Coriolis Storm", short: "Coriolis", color: "#e0b070", landmark: true, group: "Live", live: true },
   npc: { label: "NPCs", short: "NPCs", color: "#d98a8a", landmark: false, group: "Live", live: true },
@@ -60,6 +61,7 @@ const SYNONYMS = {
   field: "spice melange bubbling bubble erupt eruption blow bloom active harvest countdown flour sand",
   ship: "fallen ship shipwreck wreck crashed crash falling landed loot encounter",
   worm: "worm sandworm shai-hulud shai hulud maker danger",
+  breach: "worm sandworm breach breaching breached surfaced shai-hulud",
   storm: "storm sandstorm weather",
   coriolis: "coriolis storm weather",
   npc: "npc soldier infected enemy",
@@ -153,6 +155,7 @@ export function classifyLive(o) {
   else if (cat === "player") title = "Player";
   else if (cat === "field") title = o.c === "flour" ? "Flour sand field" : `${o.c.charAt(0).toUpperCase()}${o.c.slice(1)} spice field`;
   else if (cat === "ship") title = "Fallen ship";
+  else if (cat === "breach") title = "Worm breach";
   else if (cat === "npc") title = /infect/i.test(o.c) ? "Infected" : humanize(o.c).replace(/ Base$/, "");
   else if (cat === "vehicle") title = humanize(o.c).replace(/ Vehicle$/, "");
   if (cat === "field" || cat === "ship") sub = key(o.c);
