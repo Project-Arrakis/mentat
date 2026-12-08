@@ -199,7 +199,10 @@ test("breach on the page: gone keeps the settled mound for the rest of its 45 s,
   assert.ok(breachLook("gone", store.breachAge(breaches()[0].item, store.serverNow())).alpha < 1, "fading");
   advance(BREACH_TIMING.scarFadeMs);
   assert.equal(breaches().length, 0, "off the map 45 s after it settled");
-  // a breach that simply stops being reported is gone too, and keeps its own clock
+});
+
+test("breach on the page: a breach that stops being reported is gone too, and keeps its own clock", async () => {
+  const { send, breaches, advance } = await storeOnTheMap();
   send("snap", snapOf([wormAt("c", "breached", 25_000)]));
   send("snap", snapOf([]));
   assert.equal(breaches().length, 1);
