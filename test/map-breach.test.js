@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 
 import { createRealtimeHub } from "../src/map/realtimeHub.js";
+import { createConsoleClient } from "../src/map/consoleClient.js";
 import { createFeedSource } from "../src/map/feedSource.js";
 import { createChronicle } from "../src/map/chronicle.js";
 import { createHistory } from "../src/map/history.js";
@@ -347,4 +348,97 @@ test("fake console: runs as a script from a real path (the main check uses pathT
   } finally {
     child.kill();
   }
+});
+
+// ---- a feed that only sends breaches (no snap events) ------------------------------------------
+const wormOnlyHub = () => hubWith({ feedKinds: ["worm"] });
+const settle = async (until) => { for (let i = 0; i < 50 && !until(); i += 1) await new Promise((r) => setImmediate(r)); };
+const idleTimers = { setInterval: () => 0, clearInterval() {}, setTimeout() {} };
+// A stream body that yields the given chunks, then either ends or stays open until the signal aborts.
+const bodyOf = (chunks, { hold = true, signal } = {}) => (async function* body() {
+  for (const c of chunks) yield Buffer.from(c);
+  if (hold) await new Promise((resolve) => { if (signal?.aborted) resolve(); else signal?.addEventListener("abort", resolve); });
+})();
+const wormFrame = (over) => `event: worm\ndata: ${JSON.stringify(breach(over))}\n\n`;
+
+test("feed source: a stream of only ping comments and a worm event is connected and delivers the breach", async () => {
+  const { hub, sent } = wormOnlyHub();
+  assert.equal(hub.status().feed.connected, false);
+  const client = { openStream: async (_path, { signal }) => ({ body: bodyOf([": hello, worm-only\n\n", ": ping\n\n", wormFrame()], { signal }) }) };
+  const source = createFeedSource({ client, hub, now: () => NOW, timers: idleTimers });
+  source.start();
+  await settle(() => hub.status().objects === 1);
+  assert.equal(hub.status().feed.connected, true);
+  assert.equal(hub.status().feed.reason, "ok");
+  assert.equal(hub.status().objects, 1, "the breach arrived");
+  assert.equal(sent.filter(([e]) => e === "status").at(-1)[1].feed.connected, true, "viewers are told");
+  source.stop();
+});
+
+test("feed source: an open stream with no data yet is connected but shows nothing as live", async () => {
+  const { hub, sent } = wormOnlyHub();
+  const client = { openStream: async (_path, { signal }) => ({ body: bodyOf([": hello, worm-only\n\n"], { signal }) }) };
+  const source = createFeedSource({ client, hub, now: () => NOW, timers: idleTimers });
+  source.start();
+  await settle(() => hub.status().feed.connected);
+  assert.equal(hub.status().feed.connected, true);
+  assert.equal(hub.status().feed.lastEventAt, 0, "no feed data has been seen");
+  assert.equal(hub.status().objects, 0);
+  assert.equal(hub.status().connected, false, "the Console's own state is untouched");
+  assert.equal(sent.filter(([e]) => e === "status").at(-1)[1].objects, 0);
+  source.stop();
+});
+
+test("feed source: the 45 s watchdog is satisfied by ping comments and trips on silence", async () => {
+  let clock = NOW;
+  let tick = () => {};
+  let sendPing = () => {};
+  const timers = { setInterval: (fn) => { tick = fn; return 1; }, clearInterval() {}, setTimeout() {} };
+  const { hub } = wormOnlyHub();
+  const client = { openStream: async (_path, { signal }) => ({ body: (async function* body() {
+    yield Buffer.from(": hello, worm-only\n\n");
+    await new Promise((resolve) => { sendPing = resolve; });
+    yield Buffer.from(": ping\n\n"); // a comment only, no event
+    await new Promise((resolve) => signal.addEventListener("abort", resolve));
+  })() }) };
+  const source = createFeedSource({ client, hub, now: () => clock, timers });
+  source.start();
+  await settle(() => hub.status().feed.connected);
+  clock += 40_000;
+  sendPing();
+  await new Promise((r) => setImmediate(r));
+  clock += 40_000; // 80 s after the start, 40 s after the ping
+  tick();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hub.status().feed.connected, true, "a ping 40 s ago keeps the stream up");
+  clock += 10_000; // 50 s of silence
+  tick();
+  await settle(() => !hub.status().feed.connected);
+  assert.equal(hub.status().feed.connected, false, "silence past 45 s drops the stream");
+  source.stop();
+});
+
+test("feed source: a stream that closes sets connected false and drops the breaches", async () => {
+  const { hub } = wormOnlyHub();
+  const client = { openStream: async () => ({ body: bodyOf([": ping\n\n", wormFrame()], { hold: false }) }) };
+  const source = createFeedSource({ client, hub, now: () => NOW, timers: idleTimers });
+  source.start();
+  await settle(() => hub.status().feed.connected === false && hub.status().feed.reason === "network");
+  assert.equal(hub.status().feed.connected, false);
+  assert.equal(hub.status().objects, 0, "the breach left with the link");
+  source.stop();
+});
+
+test("feed source: a 503 on open does not set connected", async () => {
+  const { hub } = wormOnlyHub();
+  const seen = [];
+  const hubSpy = { ...hub, setFeedConnected: (next, why) => { seen.push(next); hub.setFeedConnected(next, why); } };
+  const client = createConsoleClient({ baseUrl: "http://127.0.0.1:1", apiKey: "k".repeat(24), fetchImpl: async () => new Response("unhealthy", { status: 503 }) });
+  const source = createFeedSource({ client, hub: hubSpy, now: () => NOW, timers: idleTimers });
+  source.start();
+  await settle(() => seen.length > 0);
+  source.stop();
+  assert.deepEqual(seen, [false], "never connected");
+  assert.equal(hub.status().feed.connected, false);
+  assert.equal(hub.status().feed.reason, "agent-down");
 });
