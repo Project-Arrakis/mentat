@@ -12,6 +12,8 @@ import { CATEGORIES, iconFor, matchesQuery } from "./names.js";
 import { SECTOR_GRID } from "./place.js";
 import { breachLook, breachLabel } from "./breach.js";
 import { drawBreach } from "./breachDraw.js";
+import { fadeTrail, trailStroke, TRAIL_MAX_POINTS } from "./trails.js";
+import { chartNotice } from "./notice.js";
 
 export const SKINS = {
   survey: {
@@ -199,7 +201,8 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     if (skin === "survey") drawVignette(S, perf, reduced, "over");
     if (chips.length) drawSectorLabels(S, chips);
     drawPlates(S);
-    if (!def.image) drawNoArtCaption(S, x0, x1, y0);
+    const notice = chartNotice({ hasPicture: Boolean(def.image), points: store.s.items.length + store.s.live.size, loaded: store.s.loadedStaticOnce || store.s.noStatic });
+    if (notice) drawNotice(S, x0, x1, y0, notice);
   }
 
   // Ruled lines across the whole table, anchored on the chart centre.
@@ -227,11 +230,10 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     ctx.restore();
   }
 
-  // The caption goes on last, above the markers, at the top of the chart.
-  function drawNoArtCaption(S, x0, x1, y0) {
+  // The notice goes on last, above the markers, at the top of the chart.
+  function drawNotice(S, x0, x1, y0, text) {
     ctx.save();
     ctx.font = `700 13px ${S.font}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    const text = "No map data yet";
     const tw = ctx.measureText(text).width + 20;
     const cx = (x0 + x1) / 2; const top = Math.max(y0, cam.inset.t) + 10;
     ctx.fillStyle = S.chipBg; ctx.globalAlpha = 0.96; ctx.fillRect(cx - tw / 2, top, tw, 26);
@@ -401,28 +403,38 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     }
   }
 
+  // Paths behind worms and storms: faint, thin, fading with age, and capped. One picked or hovered worm keeps its path
+  // strong while the others dim. Objects followed on purpose keep their whole path, ramped along its length.
   function drawTrails(objects, S, wall) {
     const until = store.s.scrub === null ? null : wall;
+    const shown = [];
+    for (const d of objects) {
+      const history = d.item.cat === "worm" || d.item.cat === "storm";
+      if (!(history || store.s.followTrails.has(d.item.id)) || view.layers.cats[d.item.cat] === false) continue;
+      shown.push({ d, history });
+    }
+    const pick = view.hoverUid || view.selectedUid;
+    const dimming = Boolean(pick) && shown.some((e) => e.d.item.uid === pick);
     ctx.save();
     ctx.lineCap = "round"; ctx.lineJoin = "round";
-    for (const d of objects) {
-      const keep = d.item.cat === "worm" || d.item.cat === "storm" || store.s.followTrails.has(d.item.id);
-      if (!keep || view.layers.cats[d.item.cat] === false) continue;
-      const pts = store.trail(d.item.id, until);
+    for (const { d, history } of shown) {
+      const worm = d.item.cat === "worm";
+      const pts = history
+        ? fadeTrail(store.trailTimed(d.item.id, until, TRAIL_MAX_POINTS))
+        : fadeTrail(store.trailTimed(d.item.id, until), { maxAgeMs: Infinity, maxPoints: 600 });
       if (pts.length < 2) continue;
-      const parts = 4;
-      const per = Math.ceil(pts.length / parts);
-      for (let q = 0; q < parts; q += 1) {
-        ctx.beginPath();
-        for (let i = q * per; i <= Math.min(pts.length - 1, (q + 1) * per); i += 1) {
-          const [sx, sy] = cam.toScreen(pts[i][0], pts[i][1]);
-          if (i === q * per) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      const focus = !dimming ? "none" : d.item.uid === pick ? "on" : "off";
+      ctx.strokeStyle = d.item.cat === "storm" ? S.sand : S.worm;
+      ctx.setLineDash(worm || !history ? [] : [4, 5]);
+      let [px, py] = cam.toScreen(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i += 1) {
+        const [sx, sy] = cam.toScreen(pts[i].x, pts[i].y);
+        const { alpha, width } = trailStroke(pts[i].k, { worm, focus });
+        if (alpha >= 0.02) {
+          ctx.globalAlpha = alpha; ctx.lineWidth = width;
+          ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(sx, sy); ctx.stroke();
         }
-        ctx.strokeStyle = d.item.cat === "storm" ? S.sand : S.worm;
-        ctx.globalAlpha = 0.12 + 0.2 * (q + 1);
-        ctx.lineWidth = d.item.cat === "worm" ? 2.2 : 1.4;
-        ctx.setLineDash(d.item.cat === "worm" ? [] : [4, 5]);
-        ctx.stroke();
+        px = sx; py = sy;
       }
     }
     ctx.restore();

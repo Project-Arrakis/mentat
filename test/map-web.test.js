@@ -289,3 +289,70 @@ test("breach page: the word under a mark is a plate that keeps clear of the sect
   assert.match(rule, /line-clamp:\s*2/);
   assert.match(rule, /font-size:\s*12px/, "the 12px floor");
 });
+
+// ---- trails and the chart notice (#494) ----
+import { fadeTrail, trailStroke, TRAIL_MAX_AGE_MS, TRAIL_MAX_POINTS, TRAIL_DIM } from "../src/map/web/js/trails.js";
+import { chartNotice } from "../src/map/web/js/notice.js";
+
+test("trails: points older than the limit are dropped, the rest fade with age, the newest is full strength", () => {
+  const head = 1_000_000;
+  const pts = [[head - TRAIL_MAX_AGE_MS - 5000, 0, 0], [head - 100000, 1, 1], [head - 50000, 2, 2], [head, 3, 3]];
+  const out = fadeTrail(pts);
+  assert.equal(out.length, 3, "the point beyond the age limit is gone");
+  assert.deepEqual(out.map((p) => p.x), [1, 2, 3]);
+  assert.equal(out[2].k, 1);
+  assert.ok(out[0].k < out[1].k && out[1].k < out[2].k, "older is fainter");
+  assert.ok(out.every((p) => p.k > 0 && p.k <= 1));
+});
+
+test("trails: the path is capped by point count, keeping the newest points", () => {
+  const pts = Array.from({ length: 500 }, (_, i) => [i * 1000, i, i]);
+  const out = fadeTrail(pts);
+  assert.equal(out.length, TRAIL_MAX_POINTS);
+  assert.equal(out[out.length - 1].x, 499);
+  assert.equal(fadeTrail([]).length, 0);
+});
+
+test("trails: an object followed on purpose keeps its path, ramped along its length", () => {
+  const pts = Array.from({ length: 100 }, (_, i) => [i * 60000, i, i]);
+  const out = fadeTrail(pts, { maxAgeMs: Infinity, maxPoints: 600 });
+  assert.equal(out.length, 100);
+  assert.equal(out[99].k, 1);
+  assert.ok(out[0].k > 0 && out[0].k < out[50].k);
+});
+
+test("trails: strokes are thin and faint; a picked worm stands out and the others dim", () => {
+  const plain = trailStroke(1, { worm: true });
+  assert.ok(plain.width <= 1.5 && plain.alpha <= 0.5, "thinner and fainter than the old 2.2px strokes");
+  const dim = trailStroke(1, { worm: true, focus: "off" });
+  const strong = trailStroke(1, { worm: true, focus: "on" });
+  assert.ok(Math.abs(dim.alpha - plain.alpha * TRAIL_DIM) < 1e-9);
+  assert.ok(strong.alpha > plain.alpha && strong.width > plain.width && strong.alpha <= 0.9);
+  assert.ok(trailStroke(0.1).alpha < trailStroke(0.9).alpha);
+});
+
+test("trails: the store hands back timed points, newest last, honouring the limit and the replay time", () => {
+  const store = createStore({ fetchImpl: async () => { throw new Error("no network"); }, EventSourceImpl: class {} });
+  store.s.frames = [10, 20, 30, 40].map((t) => ({ t, o: [["w1", "worm", t, t * 2]] }));
+  assert.deepEqual(store.trailTimed("w1"), [[10, 10, 20], [20, 20, 40], [30, 30, 60], [40, 40, 80]]);
+  assert.deepEqual(store.trailTimed("w1", null, 2), [[30, 30, 60], [40, 40, 80]]);
+  assert.deepEqual(store.trailTimed("w1", 25), [[10, 10, 20], [20, 20, 40]]);
+  assert.deepEqual(store.trail("w1"), [[10, 20], [20, 40], [30, 60], [40, 80]], "the plain path is unchanged");
+});
+
+test("chart notice: says what is true about the picture and the points, nothing else", () => {
+  assert.equal(chartNotice({ hasPicture: false, points: 12, loaded: true }), "No map picture loaded");
+  assert.equal(chartNotice({ hasPicture: false, points: 0, loaded: true }), "No map picture loaded, no points yet");
+  assert.equal(chartNotice({ hasPicture: false, points: 0, loaded: false }), "No map picture loaded");
+  assert.equal(chartNotice({ hasPicture: true, points: 0, loaded: true }), "No points yet");
+  assert.equal(chartNotice({ hasPicture: true, points: 0, loaded: false }), null);
+  assert.equal(chartNotice({ hasPicture: true, points: 3, loaded: true }), null);
+  assert.ok(!/No map data yet/.test(web("js/render.js")), "the old wording is gone");
+});
+
+test("trails: the renderer fades and caps, and the Trails switch is still in the overlays", () => {
+  const src = web("js/render.js");
+  assert.match(src, /fadeTrail\(store\.trailTimed\(/);
+  assert.match(web("js/panels.js"), /opt\("trails", "Trails"\)/);
+  for (const file of ["trails.js", "notice.js"]) assert.ok(!/setAttribute\(\s*["']style["']|cssText/.test(web(`js/${file}`)));
+});
