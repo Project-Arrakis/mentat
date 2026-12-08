@@ -216,9 +216,9 @@ test("chronicle: a burst is rate limited to three own lines a minute, and the re
   assert.equal(lines.at(-1).x, 0);
   assert.deepEqual(see(c, MAP, 5000, [bo("i", "breaching"), bo("j", "breaching")]), [], "no second digest within five minutes");
   const later = see(c, MAP, 1000 + 5 * 60_000, [bo("k", "breaching")]);
-  assert.deepEqual(later.map((e) => e.type), ["worm-breaches"], "folded breaches are summed up once, with the current hour's count");
-  assert.equal(later[0].text, "11 worm breaches in the last hour.");
-  assert.equal(c.recent(200).length, 5);
+  assert.deepEqual(later.map((e) => e.type), ["worm-breaching", "worm-breaches"], "a quiet minute earns a breach its own line again, and the folded ones are summed up once");
+  assert.equal(later[1].text, "11 worm breaches in the last hour.", "with the current hour's count");
+  assert.equal(c.recent(200).length, 6);
 });
 
 test("chronicle: a day of about 135 breach moments, with bursts, costs fewer than two lines a breach", () => {
