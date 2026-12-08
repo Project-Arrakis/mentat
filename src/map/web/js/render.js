@@ -14,10 +14,12 @@ import { SECTOR_GRID } from "./place.js";
 export const SKINS = {
   survey: {
     base: "#cdb685", ink: "#3a2a14", faint: "rgba(58,42,20,.34)", accent: "#a85d14", label: "#2c1f0e", labelHalo: "rgba(236,220,180,.9)",
+    gridLine: "rgba(58,42,20,.16)", chipBg: "#f0e4c2", chipInk: "#2c1f0e", chipEdge: "rgba(58,42,20,.55)", font: "Georgia, serif",
     wash: "rgba(96,60,22,.26)", stormA: "rgba(196,140,70,.46)", stormB: "rgba(196,140,70,0)", sand: "rgba(120,78,30,.75)", worm: "#7d2410", ripple: "rgba(125,36,16,"
   },
   thumper: {
     base: "#03100c", ink: "#7dffd0", faint: "rgba(80,255,190,.22)", accent: "#37ffa8", label: "#c9ffee", labelHalo: "rgba(2,14,10,.9)",
+    gridLine: "rgba(80,255,190,.15)", chipBg: "#021a12", chipInk: "#c9ffee", chipEdge: "rgba(80,255,190,.5)", font: "ui-monospace, monospace",
     wash: "rgba(40,255,170,.38)", stormA: "rgba(255,196,90,.30)", stormB: "rgba(255,196,90,0)", sand: "rgba(255,214,140,.8)", worm: "#ff6a3d", ripple: "rgba(255,106,61,"
   }
 };
@@ -111,11 +113,11 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     return c;
   }
 
-  function resize(w, h, ratio) {
+  function resize(w, h, ratio, inset) {
     dpr = ratio;
     canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
     canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
-    cam.resize(w, h);
+    cam.resize(w, h, inset);
   }
 
   // ---- visibility / spotlight -----------------------------------------------------
@@ -152,22 +154,30 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     const [x0, y0] = cam.toScreen(b.minX, b.minY);
     const [x1, y1] = cam.toScreen(b.maxX, b.maxY);
 
-    // The picture.
+    // The table under the chart: faint ruled lines on the survey desk, so the margins read as a chart table, not as an empty strip.
+    if (skin === "survey") drawDesk();
+
+    // The picture, lifted off the table by a soft shadow.
     const bg = background(skin);
     ctx.imageSmoothingQuality = "high";
+    ctx.save();
+    ctx.shadowColor = skin === "survey" ? "rgba(40,24,6,.4)" : "rgba(55,255,168,.35)";
+    ctx.shadowBlur = skin === "survey" ? 18 : 14; ctx.shadowOffsetY = skin === "survey" ? 4 : 0;
+    ctx.fillStyle = skin === "survey" ? "#bfa570" : "#06241b";
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.restore();
     if (bg) ctx.drawImage(bg, x0, y0, x1 - x0, y1 - y0);
-    else { ctx.fillStyle = skin === "survey" ? "#bfa570" : "#06241b"; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); }
     if (view.layers.iceShelf && def.overlays?.iceShelf) {
       const ice = image(def.overlays.iceShelf);
       if (ice) { ctx.globalAlpha = 0.9; ctx.drawImage(ice, x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1; }
     }
+    if (!def.image) drawNoArt(S, x0, y0, x1, y1);
 
-    // Frame of the chart.
-    ctx.lineWidth = 1; ctx.strokeStyle = S.ink;
-    ctx.strokeRect(x0 - 0.5, y0 - 0.5, x1 - x0, y1 - y0);
-    if (skin === "survey") { ctx.lineWidth = 3; ctx.strokeRect(x0 - 7, y0 - 7, x1 - x0 + 14, y1 - y0 + 14); }
+    // One clean rule round the chart.
+    ctx.lineWidth = 1.5; ctx.strokeStyle = skin === "survey" ? S.ink : "rgba(55,255,168,.7)";
+    ctx.strokeRect(x0 - 0.75, y0 - 0.75, x1 - x0 + 1.5, y1 - y0 + 1.5);
 
-    if (skin === "thumper") drawRadarRings(S, perf, reduced);
+    if (skin === "thumper") { drawRadarRings(S, perf, reduced); drawVignette(S, perf, reduced, "under"); }
     if (def.grid && view.layers.grid) drawSectorGrid(S);
 
     const objects = store.drawable(wall);
@@ -182,15 +192,55 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     drawEruptions(S, perf, reduced);
     drawSelection(S, perf, objects, wall, reduced);
     drawOrigin(S);
-    drawVignette(S, perf, reduced);
+    if (skin === "survey") drawVignette(S, perf, reduced, "over");
+    if (def.grid && view.layers.grid && view.layers.labels !== false) drawSectorLabels(S);
+    if (!def.image) drawNoArtCaption(S, x0, x1, y0);
+  }
+
+  // Ruled lines across the whole table, anchored on the chart centre.
+  function drawDesk() {
+    const step = 56;
+    ctx.save();
+    ctx.strokeStyle = "rgba(58,42,20,.075)"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = cam.ox % step; x < cam.w; x += step) { ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, cam.h); }
+    for (let y = cam.oy % step; y < cam.h; y += step) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(cam.w, Math.round(y) + 0.5); }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // No picture installed for this map (or none charted yet): a plain chart with contour-like rings and a plain caption.
+  function drawNoArt(S, x0, y0, x1, y1) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
+    ctx.fillStyle = view.skin === "survey" ? "#bfa570" : "#06241b"; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.strokeStyle = S.gridLine; ctx.lineWidth = 1;
+    const cx = (x0 + x1) / 2; const cy = (y0 + y1) / 2; const R = Math.hypot(x1 - x0, y1 - y0) / 2;
+    for (let i = 1; i <= 12; i += 1) {
+      ctx.beginPath(); ctx.ellipse(cx, cy, (R * i) / 12, (R * i * 0.86) / 12, 0.4, 0, TAU); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // The caption goes on last, above the markers, at the top of the chart.
+  function drawNoArtCaption(S, x0, x1, y0) {
+    ctx.save();
+    ctx.font = `700 13px ${S.font}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const text = "No map data yet";
+    const tw = ctx.measureText(text).width + 20;
+    const cx = (x0 + x1) / 2; const top = Math.max(y0, cam.inset.t) + 10;
+    ctx.fillStyle = S.chipBg; ctx.globalAlpha = 0.96; ctx.fillRect(cx - tw / 2, top, tw, 26);
+    ctx.globalAlpha = 1; ctx.strokeStyle = S.chipEdge; ctx.lineWidth = 1; ctx.strokeRect(cx - tw / 2 + 0.5, top + 0.5, tw - 1, 25);
+    ctx.fillStyle = S.chipInk; ctx.fillText(text, cx, top + 13.5);
+    ctx.restore();
   }
 
   function drawRadarRings(S, perf, reduced) {
     const { w, h } = cam;
-    const cx = w / 2; const cy = h / 2;
+    const cx = cam.ox; const cy = cam.oy;
     ctx.save();
-    ctx.strokeStyle = S.faint; ctx.fillStyle = S.faint; ctx.lineWidth = 1; ctx.font = "10px ui-monospace, monospace";
-    const diag = Math.hypot(w, h) / 2;
+    ctx.strokeStyle = S.faint; ctx.fillStyle = S.ink; ctx.lineWidth = 1; ctx.font = "12px ui-monospace, monospace";
+    const diag = Math.hypot(w, h);
     for (const m of [250, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000]) {
       const r = m * 100 * cam.zoom;
       if (r < 36 || r > diag) continue;
@@ -214,7 +264,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     const { x0, yTop, cellX, cellY, divisions } = SECTOR_GRID;
     const yBottom = yTop - divisions * cellY;
     ctx.save();
-    ctx.strokeStyle = S.faint; ctx.lineWidth = 1;
+    ctx.strokeStyle = S.gridLine; ctx.lineWidth = 1;
     ctx.beginPath();
     for (let i = 0; i <= divisions; i += 1) {
       const [sx] = cam.toScreen(x0 + i * cellX, 0);
@@ -227,16 +277,31 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
       ctx.moveTo(ax, ay); ctx.lineTo(bx, sy);
     }
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // Sector names (H2, G2, ...) as small chips at the corner of each sector. They are drawn last, so no marker
+  // can hide one, and they slide along while a sector is partly off screen so the name stays readable when zoomed in.
+  function drawSectorLabels(S) {
+    const { x0, yTop, cellX, cellY, divisions } = SECTOR_GRID;
     const cellPx = cellX * cam.zoom;
-    ctx.fillStyle = S.faint; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.font = `${Math.max(11, Math.min(54, cellPx * 0.28))}px Georgia, serif`;
-    if (cellPx > 34) {
-      for (let r = 0; r < divisions; r += 1) {
-        for (let c = 0; c < divisions; c += 1) {
-          const [sx, sy] = cam.toScreen(x0 + (c + 0.5) * cellX, yTop - (r + 0.5) * cellY);
-          if (sx < -80 || sy < -80 || sx > cam.w + 80 || sy > cam.h + 80) continue;
-          ctx.fillText(`${String.fromCharCode(65 + r)}${c + 1}`, sx, sy);
-        }
+    if (cellPx < 30) return;
+    const vl = cam.inset.l + 4; const vt = cam.inset.t + 4; const vr = cam.w - cam.inset.r - 4; const vb = cam.h - cam.inset.b - 4;
+    ctx.save();
+    ctx.font = `700 12px ${S.font}`; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    for (let r = 0; r < divisions; r += 1) {
+      for (let c = 0; c < divisions; c += 1) {
+        const [left, top] = cam.toScreen(x0 + c * cellX, yTop - (r + 1) * cellY);
+        const right = left + cellPx; const bottom = top + cellY * cam.zoom;
+        if (right < vl || left > vr || bottom < vt || top > vb) continue;
+        const text = `${String.fromCharCode(65 + r)}${c + 1}`;
+        const w = Math.ceil(ctx.measureText(text).width) + 10; const hgt = 18;
+        const px = Math.min(right - w - 3, Math.max(left + 3, vl));
+        const py = Math.min(bottom - hgt - 3, Math.max(top + 3, vt));
+        ctx.globalAlpha = 0.95; ctx.fillStyle = S.chipBg;
+        ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(px, py, w, hgt, 4); else ctx.rect(px, py, w, hgt); ctx.fill();
+        ctx.globalAlpha = 1; ctx.strokeStyle = S.chipEdge; ctx.lineWidth = 1; ctx.stroke();
+        ctx.fillStyle = S.chipInk; ctx.fillText(text, px + 5, py + hgt / 2 + 0.5);
       }
     }
     ctx.restore();
@@ -314,13 +379,27 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     const labelBoxes = [];
     const spotlight = spotlightOn();
     const list = store.s.items;
+    // Hierarchy: places of interest are always drawn. The small dots are grouped into counted bubbles while the view is
+    // wide, and appear one by one only when it is close enough to tell them apart.
     const pass = (landmarks) => {
+      const grouping = !landmarks && !spotlight && z < 2.2;
+      const span = Math.min(cam.fw, cam.fh);
+      const cell = z < 1.5 ? Math.max(56, span * 0.15) : Math.max(36, span * 0.07);
+      const cells = grouping ? new Map() : null;
       for (const item of list) {
         const info = CATEGORIES[item.cat];
         if (info.landmark !== landmarks) continue;
         if (!visible(item)) continue;
         const [sx, sy] = cam.toScreen(item.x, item.y);
         if (sx < rect.l || sy < rect.t || sx > rect.r || sy > rect.b) continue;
+        if (grouping && view.selectedUid !== item.uid && view.hoverUid !== item.uid) {
+          const key = `${Math.floor(sx / cell)},${Math.floor(sy / cell)}`;
+          let c = cells.get(key);
+          if (!c) { c = { n: 0, sx: 0, sy: 0, x: 0, y: 0, first: item, items: [] }; cells.set(key, c); }
+          if (c.items.length < 3) c.items.push(item);
+          c.n += 1; c.sx += sx; c.sy += sy; c.x += item.x; c.y += item.y;
+          continue;
+        }
         const on = !spotlight || lit(item);
         const iconKey = iconFor(item, avail);
         const asIcon = landmarks || z >= 2.2 || (spotlight && on);
@@ -352,9 +431,41 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
         const wantLabel = view.layers.labels && alpha > 0.5 && ((landmarks && z >= 2.6) || (spotlight && on && z >= 1.2) || view.hoverUid === item.uid || view.selectedUid === item.uid);
         if (wantLabel) label(labelFor(item), sx, sy + r + 3, S, labelBoxes);
       }
+      if (cells) drawClusters(cells, S, z);
     };
     pass(false);
     pass(true);
+  }
+
+  function drawClusters(cells, S, z) {
+    ctx.save();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = `700 12px ${S.font}`;
+    for (const c of cells.values()) {
+      const sx = c.sx / c.n; const sy = c.sy / c.n;
+      if (c.n < 3) {
+        if (z < 1.5) continue; // a few small dots are not worth a mark in a wide view; zoom in and they appear
+        if (c.n === 2) { // two together: draw both where they are
+          for (const it of c.items) {
+            const [ix, iy] = cam.toScreen(it.x, it.y);
+            ctx.fillStyle = CATEGORIES[it.cat].color; ctx.strokeStyle = S.ink; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.arc(ix, iy, 3.2, 0, TAU); ctx.fill();
+            drawn.push({ item: it, sx: ix, sy: iy, r: 7 });
+          }
+          continue;
+        }
+        ctx.fillStyle = CATEGORIES[c.first.cat].color; ctx.strokeStyle = S.ink; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(sx, sy, 3.2, 0, TAU); ctx.fill();
+        drawn.push({ item: c.first, sx, sy, r: 7 });
+        continue;
+      }
+      const r = 9 + Math.min(6, Math.log2(c.n) * 1.6);
+      ctx.globalAlpha = 0.94; ctx.fillStyle = S.chipBg; ctx.strokeStyle = S.ink; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(sx, sy, r, 0, TAU); ctx.fill(); ctx.stroke();
+      ctx.globalAlpha = 1; ctx.fillStyle = S.chipInk;
+      ctx.fillText(String(c.n), sx, sy + 0.5);
+      drawn.push({ cluster: true, n: c.n, sx, sy, r, x: c.x / c.n, y: c.y / c.n });
+    }
+    ctx.restore();
   }
 
   function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i += 1) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return (h >>> 0) % 628 / 100; }
@@ -368,9 +479,9 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
   }
 
   function label(text, sx, sy, S, boxes) {
-    ctx.font = "600 11px Georgia, serif";
+    ctx.font = `600 12px ${S.font}`;
     const w = ctx.measureText(text).width + 6;
-    const box = { l: sx - w / 2, t: sy, r: sx + w / 2, b: sy + 14 };
+    const box = { l: sx - w / 2, t: sy, r: sx + w / 2, b: sy + 15 };
     for (const o of boxes) if (box.l < o.r && box.r > o.l && box.t < o.b && box.b > o.t) return;
     boxes.push(box);
     ctx.textAlign = "center"; ctx.textBaseline = "top";
@@ -465,7 +576,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
       ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(sx, sy, 15, -Math.PI / 2, -Math.PI / 2 + frac * TAU); ctx.stroke();
       if (left !== null && cam.zoom / cam.fitZoom > 1.4) {
         const m = Math.floor(left / 60000); const sec = String(Math.floor((left % 60000) / 1000)).padStart(2, "0");
-        ctx.font = "700 11px ui-monospace, monospace"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+        ctx.font = "700 12px ui-monospace, monospace"; ctx.textAlign = "center"; ctx.textBaseline = "top";
         ctx.lineWidth = 3; ctx.strokeStyle = S.labelHalo; ctx.strokeText(`${m}:${sec}`, sx, sy + 18);
         ctx.fillStyle = S.label; ctx.fillText(`${m}:${sec}`, sx, sy + 18);
       }
@@ -603,10 +714,12 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     ctx.restore();
   }
 
-  function drawVignette(S, perf, reduced) {
+  // The survey's grain and vignette go over everything; the thumper's scanlines go UNDER the markers and labels
+  // so that small text stays crisp.
+  function drawVignette(S, perf, reduced, phase) {
     const { w, h } = cam;
     ctx.save();
-    if (view.skin === "survey") {
+    if (view.skin === "survey" && phase === "over") {
       grain ||= noise(256, 255, [1, 0.92, 0.78]);
       ctx.globalCompositeOperation = "multiply"; ctx.globalAlpha = 0.22;
       ctx.fillStyle = ctx.createPattern(grain, "repeat"); ctx.fillRect(0, 0, w, h);
@@ -614,8 +727,8 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
       const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.62);
       g.addColorStop(0, "rgba(40,24,6,0)"); g.addColorStop(1, "rgba(40,24,6,.42)");
       ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
-    } else {
-      scan ||= (() => { const c = document.createElement("canvas"); c.width = 4; c.height = 4; const g = c.getContext("2d"); g.fillStyle = "rgba(0,0,0,.28)"; g.fillRect(0, 0, 4, 1); return c; })();
+    } else if (view.skin === "thumper" && phase === "under") {
+      scan ||= (() => { const c = document.createElement("canvas"); c.width = 4; c.height = 4; const g = c.getContext("2d"); g.fillStyle = "rgba(0,0,0,.2)"; g.fillRect(0, 0, 4, 1); return c; })();
       ctx.fillStyle = ctx.createPattern(scan, "repeat"); ctx.fillRect(0, 0, w, h);
       const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.4, w / 2, h / 2, Math.hypot(w, h) * 0.6);
       g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,.6)");

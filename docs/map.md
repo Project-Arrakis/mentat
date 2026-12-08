@@ -178,6 +178,12 @@ MENTAT_MAP_ASSETS_DIR=./map-assets npm run map
 
 The fake Console moves worms, storms and NPCs, cycles spice fields through bubbling, erupted and settled, and drops ships. It also sends players and vehicles on purpose, to show the service discards them.
 
+## How the page lays itself out
+
+The canvas covers the whole window, but the bars, the Atlas panel and the dock sit over it, so the camera works on the **free area** (the window minus those). The map is fitted to, and centred in, the free area; a resize refits it until the visitor has moved it, and a shared link (`#map=...&x=...&y=...&z=...`) restores exactly the view it was made with. The maps are square, so on a wide screen the chart has even margins left and right; the zoom card sits in the left one and the Chronicle (folded to one line, click to open) is anchored bottom right.
+
+At 900 px wide and below the panels become sheets above one opaque dock (timeline on top, Atlas and Chronicle buttons beneath). The Atlas opens as a peek (about a third of the screen) with a handle, a close button and a swipe or tap to expand; the Chronicle and the dossier open as sheets too, and the map centre moves to what the open sheet leaves visible. Nothing is set below 12 px, and every control on a phone is at least 44 px. The page asks for no storage beyond the skin, the saved filter sets, whether the Chronicle is open, and whether the first-visit hint has been shown.
+
 ## Where each kind of place comes from (design; not built yet)
 
 The map draws three kinds of thing, and each has one right source. Mixing them is how a map shows places that are not there.
