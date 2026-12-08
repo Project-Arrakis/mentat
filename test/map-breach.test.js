@@ -128,6 +128,24 @@ test("hub: with worm off in the operator's list nothing is held, and the Console
   assert.deepEqual(lastSnap().objects.map((o) => o.k).sort(), ["breach", "worm"]);
 });
 
+test("hub: gone keeps the clock of the state before it, so the mound it left is drawn for its full time", () => {
+  const { hub, lastSnap } = hubWith();
+  hub.ingestBreach(breach({ state: "breaching", at: sec - 20 }));
+  hub.ingestBreach(breach({ state: "breached", at: sec - 6 }));
+  hub.ingestBreach(breach({ state: "gone", at: sec - 5 }));
+  hub.tick();
+  const [o] = lastSnap().objects;
+  assert.equal(o.st, "gone", "named Gone as soon as it arrives");
+  assert.equal(o.e, (sec - 6) * 1000, "the mound clock is when it settled, not when gone arrived");
+  hub.ingestBreach(breach({ id: "2000", state: "breaching", at: sec - 9 }));
+  hub.ingestBreach(breach({ id: "2000", state: "gone", at: sec - 2 }));
+  hub.tick();
+  assert.equal(lastSnap().objects.find((x) => x.i === "w:2000").e, (sec - 9) * 1000, "never reported breached: the clock is when it began");
+  hub.ingestBreach(breach({ id: "2000", state: "gone", at: sec - 1 }));
+  hub.tick();
+  assert.equal(lastSnap().objects.find((x) => x.i === "w:2000").e, (sec - 9) * 1000, "a repeated gone does not restart it");
+});
+
 test("hub: a feed snapshot leaves open breaches alone, a breach times out, and a paused feed drops them all", () => {
   const { hub, lastSnap, advance } = hubWith({ feedKinds: ["field", "ship", "worm"] });
   hub.ingestBreach(breach());
@@ -264,18 +282,24 @@ test("lifecycle: breaching churns, has breached settles and fades, gone fades fa
   assert.equal(half.phase, "mound");
   assert.ok(Math.abs(half.alpha - 0.5) < 1e-9, "the scar is half faded half way through its fade");
   assert.equal(breachLook("breached", T.moundMs + T.scarFadeMs).phase, "none");
+  // gone does not clear the mark: the mound it left is drawn exactly like a has-breached one, for the same 45 s
+  assert.equal(T.moundMs + T.scarFadeMs, 45_000);
+  for (const age of [0, 1000, T.moundMs - 1, T.moundMs + 1000, T.moundMs + T.scarFadeMs / 2, T.moundMs + T.scarFadeMs - 1]) assert.deepEqual(breachLook("gone", age), breachLook("breached", age), `gone at ${age}`);
+  assert.equal(breachLook("gone", 0).phase, "mound");
   assert.equal(breachLook("gone", 0).alpha, 1);
-  assert.ok(breachLook("gone", T.goneFadeMs / 2).alpha < 1);
-  assert.equal(breachLook("gone", T.goneFadeMs).phase, "none");
+  assert.equal(breachLook("gone", T.moundMs - 1).alpha, 1, "the mound holds at full strength");
+  assert.ok(breachLook("gone", T.moundMs + 1000).alpha < 1);
+  assert.equal(breachLook("gone", T.moundMs + T.scarFadeMs).phase, "none");
   for (const state of ["breaching", "breached", "gone", "anything"]) assert.equal(breachLook(state, 10 * 60_000).phase, "none", `${state} times out`);
   assert.equal(breachLook("breaching", NaN).phase, "churn");
   assert.equal(breachLook("breaching", -5000).phase, "churn", "a clock a little behind never makes it vanish");
 });
 
-test("lifecycle: a breach that never reports gone is timed out on the page, after about 105 s", () => {
+test("lifecycle: a breach that never reports gone is timed out on the page, after about 90 s", () => {
   const T = BREACH_TIMING;
   const total = T.churnMs + T.moundMs + T.scarFadeMs;
-  assert.ok(total <= 120_000, `${total} ms`);
+  assert.equal(total, 90_000);
+  assert.ok(total < 180_000, "well inside the hub's own limit on a breach's age");
   assert.equal(breachLook("breaching", total - 1).phase, "mound");
   assert.equal(breachLook("breaching", total).phase, "none");
 });
@@ -308,4 +332,19 @@ test("page: no forbidden word appears in any text the page can show about a brea
   }
   const dossier = readFileSync(new URL("js/panels.js", dir), "utf8");
   assert.ok(!/arrives?\s+(at|in)/i.test(dossier), "no arrival time is shown");
+});
+
+test("fake console: runs as a script from a real path (the main check uses pathToFileURL, which also matches on Windows)", async () => {
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, [new URL("../scripts/map-fake-console.js", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"), "--port", "0"], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    const line = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("the fake console did not start")), 8000);
+      child.stdout.once("data", (d) => { clearTimeout(timer); resolve(String(d)); });
+      child.once("exit", () => { clearTimeout(timer); reject(new Error("the fake console exited without serving")); });
+    });
+    assert.match(line, /^fake console on http:\/\/127\.0\.0\.1:\d+/);
+  } finally {
+    child.kill();
+  }
 });

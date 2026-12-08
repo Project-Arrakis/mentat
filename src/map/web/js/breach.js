@@ -32,18 +32,21 @@ export function validateBreach(raw) {
   return { id: raw.id, state: raw.state, x, y, at };
 }
 
-// How long each look lasts, measured from the moment the state began (`at`).
+// How long each look lasts, measured from the moment the breach reached it.
 export const BREACH_TIMING = Object.freeze({
   churnMs: 45_000, // a breach runs about 13 to 29 s; one that never reports on settles here
-  moundMs: 20_000, // the settled mound, at full strength
-  scarFadeMs: 40_000, // then it fades
-  goneFadeMs: 3_000 // "gone": removed after a short fade
+  moundMs: 15_000, // the settled mound, at full strength
+  scarFadeMs: 30_000 // then it fades: the mark is on the map 45 s after the breach settled
 });
 
 // What to draw for a breach in `state`, `ageMs` after that state began.
-// { phase: "churn" | "mound" | "fade" | "none", p: 0..1 progress, alpha: 0..1 }
+// { phase: "churn" | "mound" | "none", p: 0..1 progress, alpha: 0..1 }
 // A state that never advances times out on the page: breaching settles into
 // the mound after churnMs, and the mound fades out whatever the feed says.
+// "Gone" does not clear the mark: the mound a breach leaves behind is drawn for
+// the same 45 s as for a breach that stays reported. For "gone", `ageMs` is
+// measured from when the breach settled (or, if it never reported that, from
+// when it began), which the hub keeps as the object's `e`.
 export function breachLook(state, ageMs) {
   const age = Number.isFinite(ageMs) ? Math.max(0, ageMs) : 0;
   const T = BREACH_TIMING;
@@ -51,12 +54,10 @@ export function breachLook(state, ageMs) {
     if (age < T.churnMs) return { phase: "churn", p: age / T.churnMs, alpha: 1 };
     return breachLook("breached", age - T.churnMs);
   }
-  if (state === "breached") {
+  if (state === "breached" || state === "gone") {
     if (age < T.moundMs) return { phase: "mound", p: 0, alpha: 1 };
     if (age < T.moundMs + T.scarFadeMs) return { phase: "mound", p: (age - T.moundMs) / T.scarFadeMs, alpha: 1 - (age - T.moundMs) / T.scarFadeMs };
-    return { phase: "none", p: 1, alpha: 0 };
   }
-  if (state === "gone" && age < T.goneFadeMs) return { phase: "fade", p: age / T.goneFadeMs, alpha: 1 - age / T.goneFadeMs };
   return { phase: "none", p: 1, alpha: 0 };
 }
 

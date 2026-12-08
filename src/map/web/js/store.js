@@ -84,10 +84,10 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
       }
       next.set(o.i, fresh);
     }
-    // A breach that is no longer reported is gone: a short fade, unless it had already run its course.
+    // A breach that is no longer reported is gone: its mound fades out on its own clock, unless it had already run its course.
     for (const [id, old] of s.live) {
       if (old.cat !== "breach" || next.has(id) || breachLook(old.st, sn - old.e).phase === "none") continue;
-      if (old.st !== "gone") { old.st = "gone"; old.e = sn; }
+      old.st = "gone";
       next.set(id, old);
     }
     s.live = next;
@@ -141,7 +141,7 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
     const sn = serverNow();
     for (const e of s.live.values()) {
       if (!HISTORY_KINDS.has(e.cat)) continue;
-      if (e.cat === "breach") { if (e.st !== "gone" && breachLook(e.st, sn - e.e).phase !== "none") o.push([e.id, e.cat, Math.round(e.x), Math.round(e.y), e.st]); }
+      if (e.cat === "breach") { if (breachLook(e.st, sn - e.e).phase !== "none") o.push([e.id, e.cat, Math.round(e.x), Math.round(e.y), e.st]); }
       else o.push([e.id, e.cat, Math.round(e.x), Math.round(e.y)]);
     }
     if (!s.status.connected) return;
@@ -228,7 +228,12 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
       const n = next.get(r[0]) || r;
       const item = ghost(r[0], r[1]);
       // A breach replays from the moment the recording first saw it in its state.
-      if (r[1] === "breach") { item.st = r[4] || "breaching"; item.e = marks.began.get(`${r[0]}|${item.st}`) ?? s.scrub; }
+      // A gone breach keeps the mound clock of the state before it, as it does live.
+      if (r[1] === "breach") {
+        item.st = r[4] || "breaching";
+        const keys = item.st === "gone" ? ["breached", "breaching", "gone"] : [item.st];
+        item.e = keys.map((k) => marks.began.get(`${r[0]}|${k}`)).find((v) => v !== undefined) ?? s.scrub;
+      }
       return { item, x: r[2] + (n[2] - r[2]) * k, y: r[3] + (n[3] - r[3]) * k };
     });
   }

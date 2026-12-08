@@ -187,17 +187,28 @@ test("breach on the page: each state is drawn at the exact reported point, then 
   assert.equal(breaches().length, 0, "a breach that is never reported gone does not stay on the map");
 });
 
-test("breach on the page: a breach that stops being reported fades as gone, then leaves", async () => {
+test("breach on the page: gone keeps the settled mound for the rest of its 45 s, named Gone at once, then it leaves", async () => {
+  const { store, send, breaches, advance } = await storeOnTheMap();
+  // it settled 5 s ago; the feed says gone (the hub keeps the settle time as the clock)
+  send("snap", snapOf([wormAt("a", "gone", 5000)]));
+  assert.equal(breaches()[0].item.st, "gone");
+  const phase = () => breachLook(breaches()[0].item.st, store.breachAge(breaches()[0].item, store.serverNow())).phase;
+  assert.equal(phase(), "mound", "the mound is still drawn right after gone");
+  advance(BREACH_TIMING.moundMs);
+  assert.equal(breaches().length, 1, "and still there after the hold");
+  assert.ok(breachLook("gone", store.breachAge(breaches()[0].item, store.serverNow())).alpha < 1, "fading");
+  advance(BREACH_TIMING.scarFadeMs);
+  assert.equal(breaches().length, 0, "off the map 45 s after it settled");
+});
+
+test("breach on the page: a breach that stops being reported is gone too, and keeps its own clock", async () => {
   const { send, breaches, advance } = await storeOnTheMap();
-  send("snap", snapOf([wormAt("a", "breached", 25_000)]));
-  assert.equal(breaches().length, 1);
+  send("snap", snapOf([wormAt("c", "breached", 25_000)]));
   send("snap", snapOf([]));
   assert.equal(breaches().length, 1);
   assert.equal(breaches()[0].item.st, "gone");
-  advance(BREACH_TIMING.goneFadeMs + 100);
+  advance(BREACH_TIMING.moundMs + BREACH_TIMING.scarFadeMs);
   assert.equal(breaches().length, 0);
-  send("snap", snapOf([wormAt("b", "gone", 500)]));
-  assert.equal(breaches()[0].item.st, "gone");
 });
 
 test("breach on the page: one that had already run its course when the page opened is not shown", async () => {
@@ -266,4 +277,15 @@ test("breach page: the timeline has a decorative marker strip, not a control", (
   const html = web("index.html");
   assert.match(html, /id="scrub-marks"[^>]*aria-hidden="true"/);
   assert.match(web("map.css"), /\.scrub-marks \{[^}]*pointer-events: none/);
+});
+
+test("breach page: the word under a mark is a plate that keeps clear of the sector chips, and the folded Chronicle line wraps", () => {
+  const src = web("js/render.js");
+  assert.match(src, /function breachPlate\(/);
+  assert.ok(src.indexOf("drawSectorLabels(S, chips);\n    drawPlates(S);") > 0, "plates are drawn after the sector chips, so no chip covers one");
+  assert.match(src, /chipBg/);
+  const rule = /\.chron-latest \{([^}]*)\}/.exec(web("map.css"))[1];
+  assert.ok(!/white-space:\s*nowrap/.test(rule) && !/text-overflow:\s*ellipsis/.test(rule), "the folded line is not cut to one line");
+  assert.match(rule, /line-clamp:\s*2/);
+  assert.match(rule, /font-size:\s*12px/, "the 12px floor");
 });

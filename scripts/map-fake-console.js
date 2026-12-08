@@ -11,6 +11,7 @@
 
 import http from "node:http";
 import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { sectorForWorldPoint } from "../src/map/web/js/place.js";
 
 const BOUNDS = {
@@ -250,7 +251,8 @@ export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", owned
   })));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// pathToFileURL, not a hand-built file:// string: on Windows the path has a drive letter and backslashes.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
   const fake = await startFakeConsole({ port: Number(arg("port", 8088)), key: arg("key", "dak_00000000_fake") });
   console.log(`fake console on ${fake.url}  (key ${fake.key}, owned key ${fake.ownedKey})`);
