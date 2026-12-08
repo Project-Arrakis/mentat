@@ -195,7 +195,8 @@ export function createRealtimeHub({
         // A worm breach: validated against the allow-listed key set, so nothing but
         // its lifecycle, its place and its time can come through. Held under its own kind
         // ("breach") so it can never be mistaken for the Console's roaming worms.
-        const b = feedAllowed.has("worm") ? validateBreach(o) : null;
+        if (!feedAllowed.has("worm")) continue; // the operator has not enabled breaches
+        const b = validateBreach(o);
         const m = b ? mapKeyForFeed(b.map) : null;
         if (!b || !m) { rejected += 1; continue; }
         const ageMs = t0 - b.at * 1000;
