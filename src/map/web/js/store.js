@@ -2,8 +2,9 @@
 // No DOM in here: the renderer and the panels read it and subscribe to it.
 
 import { classifyStatic, classifyLive } from "./names.js";
+import { breachLook } from "./breach.js";
 
-const HISTORY_KINDS = new Set(["worm", "storm", "coriolis"]);
+const HISTORY_KINDS = new Set(["worm", "storm", "coriolis", "breach"]);
 const FRAME_MS = 5000;
 
 export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl = globalThis.EventSource, now = () => Date.now() } = {}) {
@@ -68,7 +69,10 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
     const next = new Map();
     if (Number.isFinite(p.serverT)) s.skew = p.serverT - t;
     s.feedLive = Boolean(p.feed);
+    const sn = serverNow();
     for (const o of p.objects || []) {
+      // A breach that has already run its course shows nothing (a page opened late, a stale feed).
+      if (o.k === "breach" && breachLook(o.st, sn - o.e).phase === "none") continue;
       const old = s.live.get(o.i);
       const base = old || classifyLive(o);
       const fresh = Object.assign(base, { x: o.x, y: o.y, z: o.z, px: old ? livePos(old, t)[0] : o.x, py: old ? livePos(old, t)[1] : o.y, t0: t });
@@ -79,6 +83,12 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
         if (fresh.erupted) pendingBlooms.push(fresh);
       }
       next.set(o.i, fresh);
+    }
+    // A breach that is no longer reported is gone: a short fade, unless it had already run its course.
+    for (const [id, old] of s.live) {
+      if (old.cat !== "breach" || next.has(id) || breachLook(old.st, sn - old.e).phase === "none") continue;
+      if (old.st !== "gone") { old.st = "gone"; old.e = sn; }
+      next.set(id, old);
     }
     s.live = next;
     emit("live", s);
@@ -128,7 +138,12 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
   // Locally appended history frames, so the scrubber needs no re-download.
   function recordFrame() {
     const o = [];
-    for (const e of s.live.values()) if (HISTORY_KINDS.has(e.cat)) o.push([e.id, e.cat, Math.round(e.x), Math.round(e.y)]);
+    const sn = serverNow();
+    for (const e of s.live.values()) {
+      if (!HISTORY_KINDS.has(e.cat)) continue;
+      if (e.cat === "breach") { if (e.st !== "gone" && breachLook(e.st, sn - e.e).phase !== "none") o.push([e.id, e.cat, Math.round(e.x), Math.round(e.y), e.st]); }
+      else o.push([e.id, e.cat, Math.round(e.x), Math.round(e.y)]);
+    }
     if (!s.status.connected) return;
     s.frames.push({ t: now(), o });
     const cap = (s.config?.historyMinutes || 60) * 60000 / FRAME_MS;
@@ -172,20 +187,49 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
     return [f[lo], f[hi], (t - f[lo].t) / (f[hi].t - f[lo].t)];
   }
 
+  // Where breaches show in the recording: when each id (and each of its states) first appears. Rebuilt only when the frames change.
+  let breachCache = { n: -1, last: -1, began: new Map(), marks: [] };
+  function breachIndex() {
+    const last = s.frames.length ? s.frames[s.frames.length - 1].t : 0;
+    if (breachCache.n === s.frames.length && breachCache.last === last) return breachCache;
+    const began = new Map();
+    const marks = [];
+    const seen = new Set();
+    for (const fr of s.frames) {
+      for (const r of fr.o) {
+        if (r[1] !== "breach") continue;
+        const key = `${r[0]}|${r[4] || "breaching"}`;
+        if (!began.has(key)) began.set(key, fr.t);
+        if (!seen.has(r[0])) { seen.add(r[0]); marks.push({ t: fr.t, x: r[2], y: r[3] }); }
+      }
+    }
+    breachCache = { n: s.frames.length, last, began, marks };
+    return breachCache;
+  }
+
   // Objects to draw: [{ item, x, y }]. Live: everything held. Scrubbing: history kinds only.
   function drawable(t) {
     if (s.scrub === null) {
       const out = [];
-      for (const e of s.live.values()) { const [x, y] = livePos(e, t); out.push({ item: e, x, y }); }
+      const sn = serverNow();
+      for (const e of s.live.values()) {
+        if (e.cat === "breach" && breachLook(e.st, sn - e.e).phase === "none") continue;
+        const [x, y] = livePos(e, t);
+        out.push({ item: e, x, y });
+      }
       return out;
     }
     const b = framesAround(s.scrub);
     if (!b) return [];
     const [a, c, k] = b;
     const next = new Map(c.o.map((r) => [r[0], r]));
+    const marks = breachIndex();
     return a.o.map((r) => {
       const n = next.get(r[0]) || r;
-      return { item: ghost(r[0], r[1]), x: r[2] + (n[2] - r[2]) * k, y: r[3] + (n[3] - r[3]) * k };
+      const item = ghost(r[0], r[1]);
+      // A breach replays from the moment the recording first saw it in its state.
+      if (r[1] === "breach") { item.st = r[4] || "breaching"; item.e = marks.began.get(`${r[0]}|${item.st}`) ?? s.scrub; }
+      return { item, x: r[2] + (n[2] - r[2]) * k, y: r[3] + (n[3] - r[3]) * k };
     });
   }
 
@@ -209,5 +253,9 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
   function setScrub(t) { s.scrub = t; emit("scrub", s); }
   const span = () => (s.frames.length ? { from: s.frames[0].t, to: s.frames[s.frames.length - 1].t } : null);
 
-  return { s, on, serverNow, loadConfig, openMap, drawable, livePos, trail, followTrail, setScrub, span, refreshStatic: () => refreshStatic(s.gen) };
+  const breachMarks = () => breachIndex().marks;
+  // How long ago a breach's current state began, on the clock being shown (the live one, or the replay's).
+  const breachAge = (item, wall) => (s.scrub === null ? serverNow() : wall) - item.e;
+
+  return { s, on, serverNow, breachMarks, breachAge, loadConfig, openMap, drawable, livePos, trail, followTrail, setScrub, span, refreshStatic: () => refreshStatic(s.gen) };
 }

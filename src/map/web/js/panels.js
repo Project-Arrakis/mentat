@@ -3,6 +3,7 @@
 
 import { CATEGORIES, GROUP_ORDER, iconFor, matchesQuery } from "./names.js";
 import { compassWord, sectorForWorldPoint } from "./place.js";
+import { breachLabel } from "./breach.js";
 
 export function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
@@ -39,7 +40,7 @@ const clock = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${
 const CHIPS = [
   ["Testing Stations", ["station"]], ["Caves", ["cave"]], ["Spice", ["spice", "spice_active", "flour"]], ["Ore", ["ore"]],
   ["Sietches", ["sietch"]], ["Shipwrecks", ["wreck"]], ["Trainers", ["trainer"]], ["Enemy camps", ["enemy"]],
-  ["Fortresses", ["fortress"]], ["Worms", ["worm"]], ["Storms", ["storm", "coriolis"]]
+  ["Fortresses", ["fortress"]], ["Worms", ["worm", "breach"]], ["Storms", ["storm", "coriolis"]]
 ];
 const DESTINATIONS = new Set(Object.entries(CATEGORIES).filter(([, c]) => c.landmark && !c.live).map(([k]) => k));
 const NESTED = new Set(["ore", "npc", "poi", "enemy", "hazard", "trainer", "house", "vehicle"]);
@@ -225,6 +226,10 @@ export function createPanels(app) {
         if (item.st === "bloom" && left !== null && left > 0) dd.push(h("dt", {}, "Expires in"), h("dd", {}, clock(left)));
         if (item.cat === "field" && item.st === "bloom" && item.f >= 0) dd.push(h("dt", {}, "Yield left"), h("dd", {}, `${Math.round(item.f * 100)}%`));
       }
+      if (item.cat === "breach") {
+        dd.push(h("dt", {}, "State"), h("dd", {}, breachLabel(item.st)));
+        if (item.e) dd.push(h("dt", {}, "Reported"), h("dd", {}, ago(store.serverNow() - item.e) === "now" ? "just now" : `${ago(store.serverNow() - item.e)} ago`));
+      }
       const live = item.live;
       const nb = live ? null : nearby(item, x, y);
       const kids = [
@@ -235,7 +240,7 @@ export function createPanels(app) {
         h("div", { class: "actions" },
           h("button", { type: "button", class: "btn primary", onclick: () => app.flyTo(x, y, item) }, "Fly to"),
           h("div", { class: "row" },
-            live && h("button", { type: "button", class: "btn", "aria-pressed": view.followUid === item.uid ? "true" : "false", onclick: () => { app.follow(view.followUid === item.uid ? null : item); render(); } }, view.followUid === item.uid ? "Following" : "Follow"),
+            live && item.cat !== "breach" && h("button", { type: "button", class: "btn", "aria-pressed": view.followUid === item.uid ? "true" : "false", onclick: () => { app.follow(view.followUid === item.uid ? null : item); render(); } }, view.followUid === item.uid ? "Following" : "Follow"),
             h("button", { type: "button", class: "btn", onclick: () => { app.setOrigin({ x, y }); render(); } }, "Set origin"),
             h("button", { type: "button", class: "btn", onclick: () => app.copyLink() }, "Copy link")),
           h("button", { type: "button", class: "link", "aria-expanded": showWorld ? "true" : "false", onclick: () => { showWorld = !showWorld; render(); } }, showWorld ? "Hide world coordinates" : "Show world coordinates"),
@@ -243,6 +248,7 @@ export function createPanels(app) {
       ];
       if (item.cat === "storm" || item.cat === "coriolis") kids.push(h("p", { class: "note" }, "Extent is approximate. The game does not report a storm's size."));
       if (item.cat === "worm") kids.push(h("p", { class: "note" }, "The ring is a visual aid for where the ground carries its passing, not a game-reported danger radius."));
+      if (item.cat === "breach") kids.push(h("p", { class: "note" }, "Drawn at the exact point the game reported, as it happened. A breach is shown for about a minute and a half."));
       if (nb) {
         const parts = [...nb.counts].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([c, n]) => `${n} ${CATEGORIES[c].short.toLowerCase()}`);
         kids.push(h("h4", {}, "Within 1 km"), h("p", { class: "note" }, parts.length ? parts.join(" · ") : "Nothing recorded nearby."));
@@ -308,6 +314,11 @@ export function createPanels(app) {
   function refreshDock() {
     const span = store.span();
     $("scrub-from").textContent = span ? `−${Math.max(1, Math.round((Date.now() - span.from) / 60000))} min` : "no history yet";
+    // A tick on the timeline for each breach in the recording, where the scrubber would take you to see it.
+    if (span && span.to > span.from) {
+      const ticks = store.breachMarks().filter((m) => m.t >= span.from && m.t <= span.to).slice(-60);
+      $("scrub-marks").replaceChildren(...ticks.map((m) => { const el = h("i", {}); el.style.left = `${(((m.t - span.from) / (span.to - span.from)) * 100).toFixed(2)}%`; return el; }));
+    } else $("scrub-marks").replaceChildren();
     const left = s.nextCycleAt ? Date.parse(s.nextCycleAt) - Date.now() : null;
     const f = $("future");
     f.replaceChildren(...(left && left > 0 ? ["Coriolis ", h("b", {}, clock(left))] : []));

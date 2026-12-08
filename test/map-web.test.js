@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 
 import { createCamera } from "../src/map/web/js/camera.js";
 import { SKINS } from "../src/map/web/js/render.js";
+import { createStore } from "../src/map/web/js/store.js";
+import { drawBreach } from "../src/map/web/js/breachDraw.js";
+import { breachLook, BREACH_TIMING } from "../src/map/web/js/breach.js";
 
 const web = (name) => readFileSync(new URL(`../src/map/web/${name}`, import.meta.url), "utf8");
 const SQUARE = { minX: 0, maxX: 1000, minY: 0, maxY: 1000 };
@@ -100,7 +103,7 @@ test("skins: sector label chips meet 4.5:1 contrast in both instruments", () => 
 test("page: nothing is set below 12px, in the stylesheet or on the canvas", () => {
   const css = web("map.css");
   for (const m of css.matchAll(/font-size:\s*([\d.]+)px/g)) assert.ok(Number(m[1]) >= 12, `map.css has font-size ${m[1]}px`);
-  for (const file of ["render.js", "main.js"]) {
+  for (const file of ["render.js", "main.js", "breachDraw.js"]) {
     for (const line of web(`js/${file}`).split("\n").filter((l) => l.includes("font"))) {
       for (const m of line.matchAll(/(\d+(?:\.\d+)?)px/g)) assert.ok(Number(m[1]) >= 12, `${file}: ${line.trim()}`);
     }
@@ -112,7 +115,7 @@ test("page: the strict CSP still holds (no inline script, no style attribute, no
   assert.ok(!/<script(?![^>]*\ssrc=)/i.test(html), "inline script");
   assert.ok(!/\sstyle\s*=/i.test(html), "style attribute");
   assert.ok(!/(?:src|href)\s*=\s*"https?:/i.test(html), "external resource");
-  for (const file of ["main.js", "panels.js", "render.js", "camera.js"]) {
+  for (const file of ["main.js", "panels.js", "render.js", "camera.js", "store.js", "breach.js", "breachDraw.js", "names.js"]) {
     const src = web(`js/${file}`);
     assert.ok(!/setAttribute\(\s*["']style["']/.test(src), `${file} sets a style attribute`);
     assert.ok(!/cssText/.test(src), `${file} writes cssText`);
@@ -140,4 +143,127 @@ test("page: the phone has a peek sheet with a handle, a close button and 44px ta
   assert.match(html, /data-close="chron"/);
   assert.match(css, /--tap: 44px/);
   assert.match(css, /\.atlas \{ height: 36vh/);
+});
+
+// ---- worm breaches on the page ----------------------------------------------------------------------
+const NOW = 1_796_618_507_000; // an invented clock, ms
+const snapOf = (objects) => ({ t: NOW, serverT: NOW, objects, sources: [], live: true, feed: true });
+const wormAt = (id, st, ageMs, x = -310000, y = 215000) => ({ i: `w:${id}`, k: "breach", c: "", x, y, z: 0, st, e: NOW - ageMs, f: -1 });
+
+async function storeOnTheMap() {
+  let clock = NOW;
+  const listeners = new Map();
+  class FakeEventSource {
+    constructor() { this.closed = false; }
+    addEventListener(name, fn) { listeners.set(name, fn); }
+    close() { this.closed = true; }
+  }
+  const everything = { maps: [{ key: "DeepDesert", label: "The Deep Desert", grid: true, bounds: { minX: -1268450, maxX: 1158400, minY: -1261434, maxY: 1165416 } }], pushHz: 2, historyMinutes: 60, rows: [], frames: [], events: [] };
+  const fetchImpl = async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => everything });
+  const store = createStore({ fetchImpl, EventSourceImpl: FakeEventSource, now: () => clock });
+  await store.loadConfig();
+  await store.openMap("DeepDesert");
+  clearInterval(store.s.poll);
+  clearInterval(store.s.framer);
+  const send = (name, payload) => listeners.get(name)({ data: JSON.stringify(payload) });
+  const breaches = () => store.drawable(clock).filter((d) => d.item.cat === "breach");
+  return { store, send, breaches, advance: (ms) => { clock += ms; }, clock: () => clock };
+}
+
+test("breach on the page: each state is drawn at the exact reported point, then times out", async () => {
+  const { store, send, breaches, advance } = await storeOnTheMap();
+  send("snap", snapOf([wormAt("a", "breaching", 2000, -310000, 215000)]));
+  assert.equal(breaches().length, 1);
+  const [d] = breaches();
+  assert.equal(d.item.st, "breaching");
+  assert.equal(d.x, -310000, "exact x, no rounding to a sector");
+  assert.equal(d.y, 215000, "exact y, no rounding to a sector");
+  assert.equal(store.s.live.get("w:a").title, "Worm breach");
+  // the feed says it has breached: the same mark, settled
+  send("snap", snapOf([wormAt("a", "breached", 0)]));
+  assert.equal(breaches()[0].item.st, "breached");
+  // and then the feed never says gone: the page times it out on its own
+  advance(BREACH_TIMING.moundMs + BREACH_TIMING.scarFadeMs + 1000);
+  assert.equal(breaches().length, 0, "a breach that is never reported gone does not stay on the map");
+});
+
+test("breach on the page: a breach that stops being reported fades as gone, then leaves", async () => {
+  const { send, breaches, advance } = await storeOnTheMap();
+  send("snap", snapOf([wormAt("a", "breached", 25_000)]));
+  assert.equal(breaches().length, 1);
+  send("snap", snapOf([]));
+  assert.equal(breaches().length, 1);
+  assert.equal(breaches()[0].item.st, "gone");
+  advance(BREACH_TIMING.goneFadeMs + 100);
+  assert.equal(breaches().length, 0);
+  send("snap", snapOf([wormAt("b", "gone", 500)]));
+  assert.equal(breaches()[0].item.st, "gone");
+});
+
+test("breach on the page: one that had already run its course when the page opened is not shown", async () => {
+  const { send, breaches } = await storeOnTheMap();
+  send("snap", snapOf([wormAt("old", "breached", 5 * 60_000), wormAt("old2", "breaching", 5 * 60_000), wormAt("new", "breaching", 1000)]));
+  assert.deepEqual(breaches().map((d) => d.item.id), ["w:new"]);
+});
+
+test("breach on the page: the replay scrubber gets a marker per breach and replays it from where it was first seen", async () => {
+  const { store, send, advance } = await storeOnTheMap();
+  send("status", { connected: true, reason: "ok", objects: 1 });
+  send("snap", snapOf([wormAt("a", "breaching", 1000)]));
+  store.s.frames.push({ t: NOW - 40_000, o: [] });
+  store.s.frames.push({ t: NOW - 30_000, o: [["w:a", "breach", -310000, 215000, "breaching"]] });
+  store.s.frames.push({ t: NOW - 20_000, o: [["w:a", "breach", -310000, 215000, "breached"], ["w:b", "breach", 5, 6, "breaching"]] });
+  store.s.frames.push({ t: NOW - 10_000, o: [] });
+  const marks = store.breachMarks();
+  assert.deepEqual(marks.map((m) => [m.t, m.x, m.y]), [[NOW - 30_000, -310000, 215000], [NOW - 20_000, 5, 6]]);
+  store.setScrub(NOW - 20_000);
+  const ghosts = store.drawable(NOW - 20_000).filter((d) => d.item.cat === "breach");
+  assert.deepEqual(ghosts.map((d) => [d.item.id, d.item.st]), [["w:a", "breached"], ["w:b", "breaching"]]);
+  const age = store.breachAge(ghosts[0].item, NOW - 20_000);
+  assert.equal(age, 0, "a replayed breach starts its look at the frame that first showed that state");
+  assert.equal(breachLook("breached", age).phase, "mound");
+  advance(0);
+});
+
+// A recording stand-in for the canvas, to compare what is drawn at two moments.
+function recorder() {
+  const log = [];
+  const props = {};
+  const round = (v) => (typeof v === "number" ? Math.round(v * 1000) / 1000 : v);
+  const ctx = new Proxy({}, {
+    get: (_, name) => (name in props ? props[name] : (...args) => { log.push([name, ...args.map(round)]); }),
+    set: (_, name, value) => { props[name] = value; log.push(["set", name, round(value)]); return true; }
+  });
+  return { ctx, log };
+}
+const drawAt = (look, perf, reduced, skin = "thumper") => { const { ctx, log } = recorder(); drawBreach(ctx, SKINS[skin], look, 100, 100, perf, reduced, 1); return JSON.stringify(log); };
+
+test("breach drawing: under prefers-reduced-motion it is static, and with motion it moves, in both skins", () => {
+  for (const skin of Object.keys(SKINS)) {
+    for (const look of [breachLook("breaching", 3000), breachLook("breaching", 12_000), breachLook("breached", 1000)]) {
+      assert.equal(drawAt(look, 0, true, skin), drawAt(look, 123_456, true, skin), `${skin} ${look.phase}: reduced motion draws the same at any moment`);
+    }
+    assert.notEqual(drawAt(breachLook("breaching", 3000), 0, false, skin), drawAt(breachLook("breaching", 3000), 400, false, skin), `${skin}: the churn moves`);
+    // a fading scar fades smoothly with motion, and steps (full, then half) without it
+    const early = breachLook("breached", BREACH_TIMING.moundMs + 4000);
+    const late = breachLook("breached", BREACH_TIMING.moundMs + 24_000);
+    assert.notEqual(drawAt(early, 0, false, skin), drawAt(late, 0, false, skin));
+    assert.ok(drawAt(breachLook("breached", 0), 0, true, skin) !== drawAt(late, 0, true, skin), "reduced motion dims the scar in a step");
+    assert.equal(drawAt(breachLook("breached", BREACH_TIMING.moundMs + 4000), 0, true, skin), drawAt(breachLook("breached", BREACH_TIMING.moundMs + 12_000), 0, true, skin), "no gradual fade without motion");
+  }
+});
+
+test("breach drawing: it draws at the point it is given and reports a radius a finger can hit", () => {
+  const { ctx, log } = recorder();
+  const r = drawBreach(ctx, SKINS.survey, breachLook("breaching", 1000), 321, 654, 0, false, 1);
+  assert.ok(log.some(([name, x, y]) => name === "arc" && x === 321 && y === 654), "rings are centred on the exact point");
+  assert.ok(r >= 12);
+  const src = web("js/render.js");
+  assert.match(src, /drawn\.push\(\{ item, sx, sy, r: 22,/, "the hit area is 44px across");
+});
+
+test("breach page: the timeline has a decorative marker strip, not a control", () => {
+  const html = web("index.html");
+  assert.match(html, /id="scrub-marks"[^>]*aria-hidden="true"/);
+  assert.match(web("map.css"), /\.scrub-marks \{[^}]*pointer-events: none/);
 });

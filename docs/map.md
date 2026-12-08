@@ -52,7 +52,7 @@ The service reaches the Console over the private network. Plain `http` to the Co
 | `MENTAT_MAP_CLIENT_IP_HEADER` | none | e.g. `cf-connecting-ip`, when behind a tunnel |
 | `MENTAT_MAP_HOME_URL` | none | https address of the "back to home" link |
 | `MENTAT_MAP_FEED_URL` / `MENTAT_MAP_FEED_TOKEN_FILE` | none | optional second source, see below |
-| `MENTAT_MAP_FEED_KINDS` | `field,ship` | which feed kinds are accepted |
+| `MENTAT_MAP_FEED_KINDS` | `field,ship,worm` | which feed kinds are accepted |
 | `MENTAT_MAP_PUBLIC_URL` / `MENTAT_MAP_SESSION_SECRET_FILE` / `MENTAT_MAP_OWNED_KEY_FILE` | none | optional Steam sign-in, all three together, see "Sign-in" below |
 | `MENTAT_MAP_SESSION_HOURS` | `12` | how long a sign-in lasts (1 to 168) |
 | `MENTAT_MAP_SESSIONS_NOT_BEFORE` | none | a date such as `2026-12-07T08:00:00Z`; sign-ins made before it are refused (signs everyone out without rotating the secret) |
@@ -176,7 +176,7 @@ MENTAT_MAP_FEED_URL=http://127.0.0.1:18088 MENTAT_MAP_FEED_TOKEN_FILE=/tmp/key \
 MENTAT_MAP_ASSETS_DIR=./map-assets npm run map
 ```
 
-The fake Console moves worms, storms and NPCs, cycles spice fields through bubbling, erupted and settled, and drops ships. It also sends players and vehicles on purpose, to show the service discards them.
+The fake Console moves worms, storms and NPCs, cycles spice fields through bubbling, erupted and settled, drops ships, and stages three invented breaches on a 120 s cycle (breaching, has breached, gone). It also sends players and vehicles on purpose, to show the service discards them.
 
 ## How the page lays itself out
 
@@ -207,7 +207,7 @@ Things to get right:
 
 The Console's agent reads worms, storms and NPCs. It does not read **spice-field state** (the countdown to an eruption, how much is left) or **fallen ships**. A reader on the game host can supply them. The reader is the private repository `Project-Arrakis/kynes-feed`, kept outside this one (it needs the game's memory layout, which is kept private); this service only defines what it must send, and validates every field again on arrival.
 
-`GET /feed/v1/stream` with `Authorization: Bearer <token>`, as `text/event-stream`. One event type, `snap`, a **full** state snapshot of the feed's kinds, every few seconds:
+`GET /feed/v1/stream` with `Authorization: Bearer <token>`, as `text/event-stream`. Two event types. `snap` is a **full** state snapshot of the feed's fields and ships, every few seconds; `worm` is one worm breach changing state (below):
 
 ```json
 { "t": 1796618507935,
@@ -231,9 +231,35 @@ The Console's agent reads worms, storms and NPCs. It does not read **spice-field
 | `e` | optional epoch milliseconds: when a `pre` field erupts, or a `bloom` expires |
 | `f` | optional 0 to 1: the share of a `bloom`'s yield still unharvested |
 
+### Worm breaches (event `worm`)
+
+A breach is the moment a worm surfaces, shown **at the exact point the game reports, live**: no sector rounding, no delay, no filtering. The page tells only the lifecycle, in these words: **breaching**, **has breached**, **gone**. It never shows why a worm acts, what it is after, a chase, an arrival time or a countdown, because the feed cannot carry any of that (below). Each `worm` event is the payload below and nothing else:
+
+```
+event: worm
+data: {"id":"1796618505123","state":"breaching","x":-310000,"y":215000,"at":1796618505}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | opaque string of 1 to 20 decimal digits; the same id for the whole life of one breach |
+| `state` | `breaching`, `breached` or `gone`; anything else rejects the event |
+| `x`, `y` | integer world centimetres, the same space as fields and ships, within 10 million |
+| `at` | unix **seconds** at which this state began |
+
+There is no `map` key: one feed reports one map, and the service places its breaches on the Deep Desert. One id sends up to three events (breaching, then breached, then gone); `breached` and `gone` can arrive together with the same `at`; `gone` is terminal; a stream that joins mid-breach is replayed the open ones. The service only moves a breach forward, so an old event never undoes a newer state. Breaches arrive as events, so a `snap` neither adds nor removes them; they leave when the page's own timeout ends them, or when the feed link drops.
+
+The validator (`validateBreach` in `src/map/web/js/breach.js`, used by the hub) rejects the **whole event** if it has a key outside that set, a missing key, an unknown state, a non-integer number, a bad id, or an `at` more than 3 minutes old or 1 minute ahead. Nothing is repaired and nothing is passed through, so a target, lure, vehicle, chase state or anything similar cannot reach a browser even if a reader sent it. Rejections are logged as a count only, never the content. A breach is held under its own kind (`breach`), apart from the Console's roaming worms.
+
+On the page: breaching is an animated churn ring over a darkening mound; has breached is a settled mound that holds for 20 s and fades over 40 s; gone is removed after a 3 s fade. A breach that never reports `gone` times out on its own: the churn settles after 45 s and everything is off the map about 105 s after the state began. Under `prefers-reduced-motion` the rings are drawn once and the mound dims in one step instead of fading. Every breach also leaves a thin marker on the Prescience timeline and is replayed from the frame that first saw it.
+
+The Chronicle keeps this light (a busy day brings about 135 breaches, in bursts). Each map gets at most three own lines a minute, "A worm is breaching in sector F6." and, when it settles, "A worm has breached in sector F6."; further breaches in the same minute are folded into one digest line, "N worm breaches in the last hour.", at most once per five minutes. "Gone" is drawn, not told. Breaches already open when the stream joined (older than 15 s on arrival) are shown but not told.
+
+Not shown, on purpose: any prediction of when a worm will arrive anywhere, who or what it is after, a giant worm taking a spice field, a yield ring or a field's remaining life. Those stay design-only until they are settled with evidence.
+
 Rules the reader should follow: one snapshot per map set must contain every field and ship it knows (an absent id means gone); only the server's active dimension is reported; and a Hagga Basin snapshot merges every server process that serves that map. If the stream drops, the map removes the feed's objects and says the feed is paused. It never shows frozen state as live.
 
-The Chronicle (the page's feed of events) reports a field starting to bubble, erupting, and a ship falling or landing. It stays silent on the first snapshot, so a restart does not replay old events.
+The Chronicle (the page's feed of events) reports a field starting to bubble, erupting, a ship falling or landing, and worm breaches (above). It stays silent on the first snapshot, so a restart does not replay old events.
 
 ## Known limits
 

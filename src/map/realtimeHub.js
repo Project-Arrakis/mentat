@@ -12,10 +12,17 @@ import { MAPS, mapKeyForRealtime, mapKeyForFeed } from "./catalog.js";
 import { FEED_KINDS, FEED_STATES } from "./config.js";
 import { createHistory } from "./history.js";
 import { createChronicle } from "./chronicle.js";
+import { validateBreach, BREACH_STATES } from "./web/js/breach.js";
 
 const STALE_AFTER_MS = 30_000;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
+// A breach lives about 105 s on the page (see web/js/breach.js); the feed's word is not trusted past 3 minutes.
+const BREACH_MAX_AGE_MS = 180_000;
+const BREACH_MAX_SKEW_MS = 60_000;
+const MAX_BREACHES = 200;
+const LIVE_WITHIN_MS = 15_000; // an event older than this when it arrives is a replay: held, not told
+const BREACH_MAP = "DeepDesert"; // the feed reports one map
 
 const round = (n) => Math.round(n);
 
@@ -47,6 +54,7 @@ export function createRealtimeHub({
   let feedConnected = false;
   let feedReason = feedAllowed.size ? "starting" : "off";
   let feedAt = 0;
+  let lastRejectLog = -Infinity;
   const history = createHistory({ minutes: historyMinutes });
   const chronicle = createChronicle();
   const index = new Map(); // id -> object
@@ -75,9 +83,10 @@ export function createRealtimeHub({
 
   // The two sources own different kinds: a Console snapshot replaces only its
   // own objects, and a feed snapshot only the feed's.
-  function dropOwned(feed) {
+  // Breaches arrive as their own events, not in snapshots, so a snapshot leaves them alone.
+  function dropOwned(feed, withBreaches = false) {
     for (const [id, o] of index) {
-      if (Boolean(o.st) !== feed) continue;
+      if (Boolean(o.st) !== feed || (o.k === "breach" && !withBreaches)) continue;
       index.delete(id);
       dirty.delete(id);
       membership.add(o.m);
@@ -202,7 +211,7 @@ export function createRealtimeHub({
       const old = index.get(id);
       if (!old || old.m !== o.m || old.st !== o.st || old.e !== o.e || old.f !== o.f || old.x !== o.x || old.y !== o.y) membership.add(o.m);
     }
-    for (const [id, o] of index) if (o.st && !next.has(id)) membership.add(o.m);
+    for (const [id, o] of index) if (o.st && o.k !== "breach" && !next.has(id)) membership.add(o.m);
     const t = now();
     dropOwned(true);
     for (const [id, o] of next) index.set(id, o);
@@ -218,8 +227,40 @@ export function createRealtimeHub({
     if (feedConnected === next && (next || feedReason === why)) return;
     feedConnected = next;
     feedReason = next ? "ok" : why || "network";
-    if (!next) dropOwned(true);
+    if (!next) dropOwned(true, true);
     sendAll("status", status());
+  }
+
+  // A feed `worm` event: one breach changing state. The payload is {id, state, x, y, at} and nothing
+  // else (see web/js/breach.js); the feed reports one map, the Deep Desert. A breach only moves
+  // forward (breaching, breached, gone), and an event that is old when it arrives (the feed replays
+  // the open ones to a new stream) is held but not told in the Chronicle.
+  function ingestBreach(payload) {
+    if (!feedAllowed.has("worm")) return;
+    const b = validateBreach(payload);
+    const t = now();
+    if (!b) {
+      if (t - lastRejectLog >= 60_000) { lastRejectLog = t; log("map.feed.rejected", { events: 1 }); }
+      return;
+    }
+    const ageMs = t - b.at * 1000;
+    if (ageMs > BREACH_MAX_AGE_MS || ageMs < -BREACH_MAX_SKEW_MS) return;
+    const key = `w:${b.id}`;
+    const old = index.get(key);
+    const rank = (st) => BREACH_STATES.indexOf(st);
+    if (old && rank(b.state) < rank(old.st)) return;
+    if (!old && [...index.values()].filter((o) => o.k === "breach").length >= MAX_BREACHES) return;
+    const o = { i: key, k: "breach", c: "", m: BREACH_MAP, x: b.x, y: b.y, z: 0, st: b.state, e: b.at * 1000, f: -1 };
+    index.set(key, o);
+    membership.add(BREACH_MAP);
+    for (const ev of chronicle.observeBreach(MAPS[BREACH_MAP], o, t, ageMs <= LIVE_WITHIN_MS)) sendAll("chron", ev, BREACH_MAP);
+    feedAt = t;
+  }
+
+  function pruneBreaches(t) {
+    for (const [id, o] of index) {
+      if (o.k === "breach" && t - o.e > BREACH_MAX_AGE_MS) { index.delete(id); membership.add(o.m); }
+    }
   }
 
   function onEvent({ event, data }) {
@@ -241,6 +282,7 @@ export function createRealtimeHub({
 
   function tick() {
     const t = now();
+    pruneBreaches(t);
     const deltas = new Map();
     for (const id of dirty) {
       const o = index.get(id);
@@ -318,6 +360,7 @@ export function createRealtimeHub({
     tick,
     ingest: onEvent,
     ingestFeed,
+    ingestBreach,
     setFeedConnected,
     subscribe(viewer) {
       const entry = { map: viewer.map, send: viewer.send };

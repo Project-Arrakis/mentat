@@ -2,10 +2,10 @@
 // so the page can scrub backwards ("Prescience"). In memory only: it resets
 // when the service restarts, and the page says so.
 //
-// Only the few objects worth replaying are kept (worms, storms); hundreds of
+// Only the few objects worth replaying are kept (worms, storms, breaches); hundreds of
 // NPCs would cost memory and tell nobody anything.
 
-export function createHistory({ minutes = 60, intervalMs = 5000, kinds = ["worm", "storm", "coriolis"] } = {}) {
+export function createHistory({ minutes = 60, intervalMs = 5000, kinds = ["worm", "storm", "coriolis", "breach"] } = {}) {
   const capacity = Math.max(2, Math.ceil((minutes * 60_000) / intervalMs));
   const keep = new Set(kinds);
   const frames = new Map(); // mapKey -> [{ t, o: [[id, kind, x, y], ...] }]
@@ -17,7 +17,8 @@ export function createHistory({ minutes = 60, intervalMs = 5000, kinds = ["worm"
       let ring = frames.get(mapKey);
       if (!ring) frames.set(mapKey, (ring = []));
       const o = [];
-      for (const obj of objects) if (keep.has(obj.k)) o.push([obj.i, obj.k, Math.round(obj.x), Math.round(obj.y)]);
+      // A breach also carries its state, so a replay can draw it as it was.
+      for (const obj of objects) if (keep.has(obj.k)) o.push(obj.k === "breach" ? [obj.i, obj.k, Math.round(obj.x), Math.round(obj.y), obj.st] : [obj.i, obj.k, Math.round(obj.x), Math.round(obj.y)]);
       ring.push({ t, o });
       if (ring.length > capacity) ring.splice(0, ring.length - capacity);
     },

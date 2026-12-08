@@ -10,6 +10,8 @@
 
 import { CATEGORIES, iconFor, matchesQuery } from "./names.js";
 import { SECTOR_GRID } from "./place.js";
+import { breachLook, breachLabel } from "./breach.js";
+import { drawBreach } from "./breachDraw.js";
 
 export const SKINS = {
   survey: {
@@ -525,6 +527,15 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
       const on = !spotlight || lit(item);
       ctx.globalAlpha = on ? 1 : 0.16;
       let r = 4;
+      if (item.cat === "breach") {
+        const look = breachLook(item.st, store.breachAge(item, wall));
+        if (look.phase === "none") continue;
+        r = drawBreach(ctx, S, look, sx, sy, perf, reduced, on ? 1 : 0.16);
+        if (view.layers.labels && look.phase !== "fade") label(breachLabel(item.st), sx, sy + r + 3, S, boxes);
+        drawn.push({ item, sx, sy, r: 22, x: d.x, y: d.y });
+        ctx.globalAlpha = 1;
+        continue;
+      }
       if (item.cat === "worm") {
         const size = 26 + Math.min(10, 4 * Math.log2(z + 1));
         const trail = store.trail(item.id, store.s.scrub === null ? null : wall);
@@ -751,7 +762,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
   return {
     resize, draw, pick,
     erupt(x, y, perf) { eruptions.push({ x, y, t0: perf }); if (eruptions.length > 12) eruptions.shift(); },
-    animating: () => eruptions.length > 0 || [...store.s.live.values()].some((o) => o.st === "pre" || o.st === "falling"),
+    animating: () => eruptions.length > 0 || [...store.s.live.values()].some((o) => o.st === "pre" || o.st === "falling" || (o.cat === "breach" && breachLook(o.st, store.serverNow() - o.e).phase !== "none")),
     visibleCount: () => drawn.length
   };
 }

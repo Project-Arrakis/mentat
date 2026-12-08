@@ -58,7 +58,9 @@ test("config: rejects credentials in the URL, a bad key file, unknown kinds, and
   assert.throws(() => loadMapConfig({ ...baseEnv(f), MENTAT_MAP_PUBLIC_KINDS: "worm,bogus" }), /unknown value/);
   assert.throws(() => loadMapConfig({ ...baseEnv(f), MENTAT_MAP_FEED_URL: "http://127.0.0.1:9" }), /FEED_TOKEN_FILE is required/);
   const c = loadMapConfig({ ...baseEnv(f), MENTAT_MAP_FEED_URL: "http://127.0.0.1:9", MENTAT_MAP_FEED_TOKEN_FILE: f.feed });
-  assert.deepEqual(c.feed.kinds, ["field", "ship"]);
+  assert.deepEqual(c.feed.kinds, ["field", "ship", "worm"]);
+  assert.deepEqual(loadMapConfig({ ...baseEnv(f), MENTAT_MAP_FEED_URL: "http://127.0.0.1:9", MENTAT_MAP_FEED_TOKEN_FILE: f.feed, MENTAT_MAP_FEED_KINDS: "field,ship" }).feed.kinds, ["field", "ship"], "breaches can be refused");
+  assert.throws(() => loadMapConfig({ ...baseEnv(f), MENTAT_MAP_FEED_URL: "http://127.0.0.1:9", MENTAT_MAP_FEED_TOKEN_FILE: f.feed, MENTAT_MAP_FEED_KINDS: "field,breach" }), /unknown value/);
 });
 
 test("config: errors never echo the key", () => {

@@ -119,6 +119,20 @@ const FEED_SITES = [
   ["DeepDesert", "medium", 466300, -85300, 150]
 ];
 const FEED_SHIPS = [["HaggaBasin", -20000, 90000, 20], ["DeepDesert", -34500, 726600, 100]];
+// Worm breaches (invented sites; the feed reports one map, the Deep Desert): breaching 0-22 s, breached to 70 s,
+// gone to 75 s, then no longer open, on a 120 s cycle. Each is the payload of a `worm` event.
+const FEED_BREACHES = [[-310000, 215000, 0], [640000, -420000, 40], [-88000, 61000, 80]];
+export function breachSnap(at = Date.now()) {
+  const sec = Math.floor(at / 1000);
+  const out = [];
+  FEED_BREACHES.forEach(([x, y, off], n) => {
+    const cycle = Math.floor((sec + off) / 120);
+    const p = (sec + off) % 120;
+    const [state, began] = p < 22 ? ["breaching", 0] : p < 70 ? ["breached", 22] : p < 75 ? ["gone", 70] : [null, 0];
+    if (state) out.push({ id: String(cycle * 10 + n), state, x, y, at: sec - (p - began) });
+  });
+  return out;
+}
 export function feedSnap(at = Date.now()) {
   const objects = [];
   FEED_SITES.forEach(([map, c, x, y, off], n) => {
@@ -147,7 +161,8 @@ export const FAKE_OWNED = {
 };
 export const sha256Hex = (s) => createHash("sha256").update(String(s)).digest("hex");
 
-export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", ownedKey = "dak_11111111_fakeowned", host = "127.0.0.1", tickMs = 200 } = {}) {
+export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", ownedKey = "dak_11111111_fakeowned", host = "127.0.0.1", tickMs = 200, feed = feedSnap, breaches = breachSnap } = {}) {
+  // `feed` and `breaches` stand in for the feed reader's snapshot and its open breaches, so a test can stage exactly what the page should see.
   const world = makeWorld();
   const r = rng(7);
   const sources = Object.values(BOUNDS).map((b, index) => ({ map: b.realtime, partition: index + 1, ready: true, n: 0 }));
@@ -197,7 +212,15 @@ export function startFakeConsole({ port = 8088, key = "dak_00000000_fake", owned
     }
     if (url.pathname === "/feed/v1/stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
-      const send = () => res.write(`event: snap\ndata: ${JSON.stringify(feedSnap())}\n\n`);
+      const told = new Map(); // like the real feed: a breach's event goes out when its state changes
+      const send = () => {
+        res.write(`event: snap\ndata: ${JSON.stringify(feed())}\n\n`);
+        for (const b of breaches()) {
+          if (told.get(b.id) === b.state) continue;
+          told.set(b.id, b.state);
+          res.write(`event: worm\ndata: ${JSON.stringify(b)}\n\n`);
+        }
+      };
       send();
       const iv = setInterval(send, 2000);
       req.on("close", () => clearInterval(iv));
