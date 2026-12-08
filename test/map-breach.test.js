@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 
 import { createRealtimeHub } from "../src/map/realtimeHub.js";
+import { createFeedSource } from "../src/map/feedSource.js";
 import { createChronicle } from "../src/map/chronicle.js";
 import { createHistory } from "../src/map/history.js";
 import { MAPS } from "../src/map/catalog.js";
@@ -16,7 +17,8 @@ const FORBIDDEN = ["target", "lure", "vehicle", "chase", "chasing", "enrage", "g
 
 const NOW = 1_796_618_507_000; // ms; an invented clock
 const sec = NOW / 1000;
-const breach = (over = {}) => ({ k: "worm", map: "DeepDesert", id: "b1", state: "breaching", x: -310000, y: 215000, at: sec - 2, ...over });
+// A feed `worm` event payload, exactly as the contract has it.
+const breach = (over = {}) => ({ id: "1042", state: "breaching", x: -310000, y: 215000, at: sec - 2, ...over });
 
 function hubWith(opts = {}) {
   let t = NOW;
@@ -33,14 +35,14 @@ function hubWith(opts = {}) {
 
 // ---- the validator ---------------------------------------------------------------------------
 test("breach validator: accepts exactly the contract's key set and nothing else", () => {
-  assert.deepEqual([...BREACH_KEYS].sort(), ["at", "id", "k", "map", "state", "x", "y"]);
+  assert.deepEqual([...BREACH_KEYS].sort(), ["at", "id", "state", "x", "y"]);
   assert.deepEqual([...BREACH_STATES], ["breaching", "breached", "gone"]);
-  assert.deepEqual(validateBreach(breach()), { id: "b1", state: "breaching", map: "DeepDesert", x: -310000, y: 215000, at: sec - 2 });
+  assert.deepEqual(validateBreach(breach()), { id: "1042", state: "breaching", x: -310000, y: 215000, at: sec - 2 });
   for (const state of BREACH_STATES) assert.ok(validateBreach(breach({ state })), state);
 });
 
-test("breach validator: an extra key rejects the whole object, whatever it is called", () => {
-  for (const extra of ["target", "lure", "vehicle", "chase", "state2", "enraged", "z", "eta", "yield", "giant", "note", "e", "f", "c", "i", "st"]) {
+test("breach validator: an extra key rejects the whole event, whatever it is called", () => {
+  for (const extra of ["target", "lure", "vehicle", "chase", "state2", "enraged", "z", "eta", "yield", "giant", "note", "e", "f", "c", "i", "st", "k", "map"]) {
     assert.equal(validateBreach({ ...breach(), [extra]: 1 }), null, `extra key ${extra}`);
     assert.equal(validateBreach({ ...breach(), [extra]: "x" }), null, `extra key ${extra} (text)`);
   }
@@ -53,21 +55,19 @@ test("breach validator: a missing key, an unknown state or a bad value rejects i
     assert.equal(validateBreach(o), null, `without ${key}`);
   }
   for (const state of ["Enraged", "enraged", "chasing", "targeting", "arriving", "BREACHING", "", null, 7, undefined, ["breaching"]]) assert.equal(validateBreach(breach({ state })), null, String(state));
-  for (const bad of [NaN, Infinity, "5", null, undefined, 2e7]) {
+  for (const bad of [NaN, Infinity, "5", null, undefined, 2e7, 1.5]) {
     assert.equal(validateBreach(breach({ x: bad })), null, `x ${bad}`);
     assert.equal(validateBreach(breach({ y: bad })), null, `y ${bad}`);
   }
-  for (const id of ["", "x".repeat(65), "has space", "a/b", "<b>", 7, null, "id\n"]) assert.equal(validateBreach(breach({ id })), null, JSON.stringify(id));
+  for (const id of ["", "1".repeat(21), "has space", "a/b", "<b>", "12a", "-1", "1.5", 7, null, "1\n"]) assert.equal(validateBreach(breach({ id })), null, JSON.stringify(id));
   for (const at of [0, -1, 1.5, "1796618507", NaN, 9e9, null]) assert.equal(validateBreach(breach({ at })), null, `at ${at}`);
-  for (const k of ["ship", "field", "breach", "Worm"]) assert.equal(validateBreach(breach({ k })), null, k);
   for (const junk of [null, undefined, 3, "x", [], [breach()]]) assert.equal(validateBreach(junk), null);
 });
 
-test("breach validator: a prototype or accessor trick does not smuggle a key in", () => {
+test("breach validator: an inherited key is never copied", () => {
   const sneaky = Object.create({ target: "x" });
   Object.assign(sneaky, breach());
-  assert.ok(validateBreach(sneaky), "an inherited key is not an own key and is never copied");
-  assert.deepEqual(Object.keys(validateBreach(sneaky)).sort(), ["at", "id", "map", "state", "x", "y"]);
+  assert.deepEqual(Object.keys(validateBreach(sneaky)).sort(), ["at", "id", "state", "x", "y"]);
 });
 
 test("config: worm is a feed kind with exactly the three lifecycle states", () => {
@@ -76,75 +76,103 @@ test("config: worm is a feed kind with exactly the three lifecycle states", () =
 });
 
 // ---- the hub -----------------------------------------------------------------------------------
-test("hub: breaches come through clean, under their own kind, with the contract's time", () => {
+test("hub: a breach event comes through clean, under its own kind, on the Deep Desert, with the contract's time", () => {
   const { hub, lastSnap } = hubWith();
-  hub.ingestFeed({ objects: [breach(), breach({ id: "b2", state: "breached", x: 5, y: 6, at: sec - 30 })] });
+  hub.ingestBreach(breach());
+  hub.ingestBreach(breach({ id: "7", state: "breached", x: 5, y: 6, at: sec - 30 }));
   hub.tick();
   const snap = lastSnap();
-  assert.deepEqual(snap.objects.map((o) => o.i).sort(), ["w:b1", "w:b2"]);
-  const one = snap.objects.find((o) => o.i === "w:b1");
-  assert.deepEqual(one, { i: "w:b1", k: "breach", c: "", x: -310000, y: 215000, z: 0, st: "breaching", e: (sec - 2) * 1000, f: -1 });
-  assert.equal(snap.objects.find((o) => o.i === "w:b2").st, "breached");
+  assert.deepEqual(snap.objects.map((o) => o.i).sort(), ["w:1042", "w:7"]);
+  assert.deepEqual(snap.objects.find((o) => o.i === "w:1042"), { i: "w:1042", k: "breach", c: "", x: -310000, y: 215000, z: 0, st: "breaching", e: (sec - 2) * 1000, f: -1 });
+  assert.equal(snap.objects.find((o) => o.i === "w:7").st, "breached");
 });
 
-test("hub: objects with extra keys, unknown states, bad places or stale times are dropped, and counted without their content", () => {
-  const { hub, logs, lastSnap } = hubWith();
-  hub.ingestFeed({ objects: [
-    breach({ id: "ok" }),
-    { ...breach({ id: "t" }), target: "someone" },
-    { ...breach({ id: "l" }), lure: true },
-    breach({ id: "e", state: "Enraged" }),
-    breach({ id: "n", map: "Nowhere" }),
-    breach({ id: "old", at: sec - 600 }),
-    breach({ id: "future", at: sec + 3600 })
-  ] });
+test("hub: a breach only moves forward, and breached and gone at the same stamp both land", () => {
+  const { hub, lastSnap } = hubWith();
+  hub.ingestBreach(breach({ state: "breached", at: sec - 1 }));
+  hub.ingestBreach(breach({ state: "breaching", at: sec - 5 }));
   hub.tick();
-  assert.deepEqual(lastSnap().objects.map((o) => o.i), ["w:ok"]);
-  assert.equal(logs.length, 1);
+  assert.equal(lastSnap().objects[0].st, "breached", "an old state does not undo a newer one");
+  hub.ingestBreach(breach({ state: "gone", at: sec - 1 }));
+  hub.tick();
+  assert.equal(lastSnap().objects[0].st, "gone");
+  hub.ingestBreach(breach({ state: "breached", at: sec - 1 }));
+  hub.tick();
+  assert.equal(lastSnap().objects[0].st, "gone", "gone is terminal");
+});
+
+test("hub: events with extra keys, unknown states, bad numbers or stale times are dropped, and counted without their content", () => {
+  const { hub, logs, lastSnap } = hubWith();
+  hub.ingestBreach(breach({ id: "1" }));
+  hub.ingestBreach({ ...breach({ id: "2" }), target: "someone" });
+  hub.ingestBreach({ ...breach({ id: "3" }), lure: true });
+  hub.ingestBreach(breach({ id: "4", state: "Enraged" }));
+  hub.ingestBreach({ k: "worm", map: "DeepDesert", ...breach({ id: "5" }) });
+  hub.ingestBreach(breach({ id: "6", at: sec - 600 }));
+  hub.ingestBreach(breach({ id: "8", at: sec + 3600 }));
+  hub.tick();
+  assert.deepEqual(lastSnap().objects.map((o) => o.i), ["w:1"]);
+  assert.equal(logs.length, 1, "logged once a minute at most");
   assert.equal(logs[0][0], "map.feed.rejected");
   assert.ok(!JSON.stringify(logs).match(/someone|Enraged|lure/i), "the log never carries what was rejected");
 });
 
 test("hub: with worm off in the operator's list nothing is held, and the Console's own worms stay separate", () => {
   const off = hubWith({ feedKinds: ["field", "ship"] });
-  off.hub.ingestFeed({ objects: [breach()] });
+  off.hub.ingestBreach(breach());
   assert.equal(off.hub.status().objects, 0);
   const { hub, lastSnap } = hubWith();
   hub.ingest({ event: "snap", data: JSON.stringify({ sources: [{ map: "DeepDesert_1", partition: 0, ready: true, n: 1 }], objects: [{ s: 0, i: 1, k: "worm", c: "SandwormArrakis", x: 1, y: 2, z: 0 }] }) });
-  hub.ingestFeed({ objects: [breach()] });
+  hub.ingestBreach(breach());
   hub.tick();
   assert.deepEqual(lastSnap().objects.map((o) => o.k).sort(), ["breach", "worm"]);
-  hub.ingestFeed({ objects: [] });
-  assert.deepEqual(hub.status().objects, 1, "a feed snapshot replaces the breaches and leaves the Console's worm");
 });
 
-test("hub: a breach no longer reported leaves the snapshot, and a paused feed drops them all", () => {
-  const { hub, lastSnap } = hubWith();
-  hub.ingestFeed({ objects: [breach()] });
-  hub.tick();
-  assert.equal(lastSnap().objects.length, 1);
+test("hub: a feed snapshot leaves open breaches alone, a breach times out, and a paused feed drops them all", () => {
+  const { hub, lastSnap, advance } = hubWith({ feedKinds: ["field", "ship", "worm"] });
+  hub.ingestBreach(breach());
   hub.ingestFeed({ objects: [] });
   hub.tick();
-  assert.equal(lastSnap().objects.length, 0);
-  hub.ingestFeed({ objects: [breach()] });
+  assert.equal(lastSnap().objects.length, 1, "snapshots carry fields and ships, not breaches");
+  advance(200_000);
+  hub.tick();
+  hub.tick();
+  assert.equal(lastSnap().objects.length, 0, "a breach never reported gone is dropped after three minutes");
+  hub.ingestBreach(breach({ at: sec + 200 - 1 }));
+  assert.equal(hub.status().objects, 1);
   hub.setFeedConnected(false, "network");
   assert.equal(hub.status().objects, 0);
 });
 
 test("hub: no forbidden word reaches a browser, whatever the feed sends", () => {
   const { hub, sent } = hubWith();
-  hub.ingestFeed({ objects: [
-    breach(),
-    { ...breach({ id: "x1" }), target: "vehicle-9", lure: "thumper", chase: true, state_detail: "Enraged", yield: 0.5, giant: true },
-    breach({ id: "x2", state: "Enraged chasing vehicle" }),
-    { k: "worm", map: "DeepDesert", id: "x3", state: "breaching", x: 1, y: 1, at: sec, target: "a player" }
-  ] });
+  hub.ingestBreach(breach());
+  hub.ingestBreach({ ...breach({ id: "11" }), target: "vehicle-9", lure: "thumper", chase: true, state_detail: "Enraged", yield: 0.5, giant: true });
+  hub.ingestBreach(breach({ id: "12", state: "Enraged chasing vehicle" }));
+  hub.ingestBreach({ ...breach({ id: "13" }), target: "a player" });
   hub.tick();
-  hub.ingestFeed({ objects: [breach({ state: "breached" })] });
+  hub.ingestBreach(breach({ state: "breached" }));
   hub.tick();
   const text = JSON.stringify(sent).toLowerCase();
   for (const word of FORBIDDEN) assert.ok(!text.includes(word), `"${word}" reached the browser`);
   assert.ok(text.includes("breach"));
+});
+
+test("feed source: a worm event on the stream reaches the hub, a bad one is skipped, snapshots still work", async () => {
+  const { hub } = hubWith({ feedKinds: ["field", "ship", "worm"] });
+  const frame = (event, data) => Buffer.from(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const client = { openStream: async () => ({ body: (async function* body() {
+    yield frame("worm", breach());
+    yield frame("worm", { ...breach({ id: "9" }), target: "x" });
+    yield Buffer.from("event: worm\ndata: not json\n\n");
+    yield frame("snap", { objects: [{ i: "a", k: "ship", map: "DeepDesert", c: "smallshipwreck", x: 1, y: 1, st: "landed" }] });
+    await new Promise(() => {});
+  })() }) };
+  const source = createFeedSource({ client, hub, now: () => NOW, timers: { setInterval: () => 0, clearInterval() {}, setTimeout() {} } });
+  source.start();
+  for (let i = 0; i < 50 && hub.status().objects < 2; i += 1) await new Promise((r) => setImmediate(r));
+  source.stop();
+  assert.equal(hub.status().objects, 2, "one breach and one ship");
 });
 
 test("hub: breaches are recorded for replay with their state, and only breaches carry one", () => {
@@ -156,77 +184,66 @@ test("hub: breaches are recorded for replay with their state, and only breaches 
 // ---- the Chronicle: rate limit and grouping -------------------------------------------------
 const MAP = MAPS.DeepDesert;
 const bo = (id, st, x = -2700, y = -238500) => ({ i: `w:${id}`, k: "breach", c: "", x, y, z: 0, st, e: 0, f: -1 });
+// the hub calls this once per event
+const see = (c, map, t, list, live = true) => list.flatMap((o) => c.observeBreach(map, o, t, live));
 
 test("chronicle: a breach is told as breaching, then has breached, in its sector, and gone stays silent", () => {
   const c = createChronicle();
-  assert.deepEqual(c.observeFeed(MAP, [], 1), []);
-  const a = c.observeFeed(MAP, [bo("a", "breaching")], 2);
+  const a = see(c, MAP, 2, [bo("a", "breaching")]);
   assert.deepEqual(a.map((e) => e.type), ["worm-breaching"]);
-  assert.match(a[0].text, /^A worm is breaching in sector [A-I][1-9]\.$/);
+  assert.match(a[0].text, /^A worm is breaching in sector [A-I][1-9].$/);
   assert.equal(a[0].x, -2700);
-  const b = c.observeFeed(MAP, [bo("a", "breached")], 3);
+  const b = see(c, MAP, 3, [bo("a", "breached")]);
   assert.deepEqual(b.map((e) => e.type), ["worm-breached"]);
-  assert.match(b[0].text, /^A worm has breached in sector [A-I][1-9]\.$/);
-  assert.deepEqual(c.observeFeed(MAP, [bo("a", "gone")], 4), []);
-  assert.deepEqual(c.observeFeed(MAP, [], 5), []);
+  assert.match(b[0].text, /^A worm has breached in sector [A-I][1-9].$/);
+  assert.deepEqual(see(c, MAP, 4, [bo("a", "gone")]), []);
   assert.equal(c.recent(50).length, 2);
 });
 
-test("chronicle: the first pass only learns what is already breaching, so a restart tells nothing", () => {
+test("chronicle: breaches that were already open when the stream joined are learned, not told", () => {
   const c = createChronicle();
-  assert.deepEqual(c.observeFeed(MAP, [bo("a", "breaching")], 1), []);
-  assert.deepEqual(c.observeFeed(MAP, [bo("a", "breaching")], 2), []);
-  assert.deepEqual(c.observeFeed(MAP, [bo("a", "breached")], 3), [], "never told, so not told as breached");
+  assert.deepEqual(see(c, MAP, 1, [bo("a", "breaching")], false), []);
+  assert.deepEqual(see(c, MAP, 3, [bo("a", "breached")]), [], "never told, so not told as breached");
+  assert.deepEqual(see(c, MAP, 4, [bo("a", "breaching")]), [], "and not new afterwards");
 });
 
 test("chronicle: a burst is rate limited to three own lines a minute, and the rest fold into one digest", () => {
   const c = createChronicle();
-  c.observeFeed(MAP, [], 0);
   const burst = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => bo(id, "breaching"));
-  const lines = c.observeFeed(MAP, burst, 1000);
+  const lines = see(c, MAP, 1000, burst);
   assert.deepEqual(lines.map((e) => e.type), ["worm-breaching", "worm-breaching", "worm-breaching", "worm-breaches"]);
-  assert.equal(lines.at(-1).text, "8 worm breaches in the last hour.");
+  assert.equal(lines.at(-1).text, "4 worm breaches in the last hour.", "the digest is sent as soon as the first one is folded, with the count so far");
   assert.equal(lines.at(-1).x, 0);
-  // more of them a moment later: still no spam, and no second digest within five minutes
-  const more = c.observeFeed(MAP, [...burst, bo("i", "breaching"), bo("j", "breaching")], 5000);
-  assert.deepEqual(more, []);
-  // five minutes on, the folded ones are summed up once, with the current hour's count
-  const later = c.observeFeed(MAP, [bo("i", "breached"), bo("j", "breached")], 1000 + 5 * 60_000);
-  assert.deepEqual(later.map((e) => e.type), ["worm-breaches"]);
-  assert.equal(later[0].text, "10 worm breaches in the last hour.");
-  assert.equal(c.recent(200).length, 5, "three own lines and two digests, for ten breaches");
+  assert.deepEqual(see(c, MAP, 5000, [bo("i", "breaching"), bo("j", "breaching")]), [], "no second digest within five minutes");
+  const later = see(c, MAP, 1000 + 5 * 60_000, [bo("k", "breaching")]);
+  assert.deepEqual(later.map((e) => e.type), ["worm-breaches"], "folded breaches are summed up once, with the current hour's count");
+  assert.equal(later[0].text, "11 worm breaches in the last hour.");
+  assert.equal(c.recent(200).length, 5);
 });
 
 test("chronicle: a day of about 135 breach moments, with bursts, costs fewer than two lines a breach", () => {
   const c = createChronicle();
-  c.observeFeed(MAP, [], 0);
   let t = 0;
   let own = 0;
-  const open = [];
+  let total = 0;
   for (let n = 0; n < 135; n += 1) {
     t += 10 * 60_000 + (n % 7) * 1000; // about one every ten minutes
-    // a burst now and then: six at once
-    const ids = n % 20 === 0 ? [0, 1, 2, 3, 4, 5].map((k) => `${n}-${k}`) : [`${n}`];
-    open.push(...ids);
-    own += c.observeFeed(MAP, ids.map((id) => bo(id, "breaching")), t).length;
-    own += c.observeFeed(MAP, ids.map((id) => bo(id, "breached")), t + 22_000).length;
-    own += c.observeFeed(MAP, ids.map((id) => bo(id, "gone")), t + 70_000).length;
-    c.observeFeed(MAP, [], t + 76_000);
+    const ids = n % 20 === 0 ? [0, 1, 2, 3, 4, 5].map((k) => `${n}-${k}`) : [`${n}`]; // a burst now and then: six at once
+    total += ids.length;
+    own += see(c, MAP, t, ids.map((id) => bo(id, "breaching"))).length;
+    own += see(c, MAP, t + 22_000, ids.map((id) => bo(id, "breached"))).length;
+    own += see(c, MAP, t + 70_000, ids.map((id) => bo(id, "gone"))).length;
   }
-  assert.ok(own < open.length * 2, `${own} lines for ${open.length} breaches`);
+  assert.ok(own < total * 2, `${own} lines for ${total} breaches`);
   assert.ok(c.recent(200).some((e) => /in the last hour/.test(e.text)), "the bursts were folded into digests");
   assert.ok(c.recent(200).every((e) => e.type.startsWith("worm-")));
 });
 
 test("chronicle: the same id is not told twice, and a map's chronicle is its own", () => {
   const c = createChronicle();
-  c.observeFeed(MAP, [], 0);
-  c.observeFeed(MAP, [bo("a", "breaching")], 1);
-  c.observeFeed(MAP, [], 2); // blinks out
-  assert.deepEqual(c.observeFeed(MAP, [bo("a", "breaching")], 3), []);
-  const other = MAPS.HaggaBasin;
-  c.observeFeed(other, [], 4);
-  assert.equal(c.observeFeed(other, [bo("z", "breaching", 0, 0)], 5).length, 1);
+  assert.equal(see(c, MAP, 1, [bo("a", "breaching")]).length, 1);
+  assert.deepEqual(see(c, MAP, 3, [bo("a", "breaching")]), []);
+  assert.equal(see(c, MAPS.HaggaBasin, 5, [bo("z", "breaching", 0, 0)]).length, 1);
   assert.equal(c.recent(10, { map: "HaggaBasin" }).length, 1);
 });
 
@@ -271,11 +288,11 @@ test("page: a breach is classed as its own live kind, titled plainly, and search
 });
 
 // ---- the fake feed, and the page's own text -------------------------------------------------------
-test("fake feed: stages every breach state with invented data, and every object passes the validator", () => {
+test("fake feed: stages every breach state with invented data, and every payload passes the validator", () => {
   const seen = new Set();
   for (let at = NOW; at < NOW + 240_000; at += 1000) for (const o of breachSnap(at)) { seen.add(o.state); assert.ok(validateBreach(o), JSON.stringify(o)); }
   assert.deepEqual([...seen].sort(), ["breached", "breaching", "gone"]);
-  assert.ok(feedSnap(NOW).objects.some((o) => o.k === "worm"));
+  assert.ok(!feedSnap(NOW).objects.some((o) => o.k === "worm"), "breaches go out as worm events, not in the snapshot");
 });
 
 test("page: no forbidden word appears in any text the page can show about a breach", () => {

@@ -28,10 +28,9 @@ export function createFeedSource({ client, hub, now = Date.now, log = () => {}, 
         const decoder = new TextDecoder();
         let lastBytes = now();
         const parser = createSseParser(({ event, data }) => {
-          if (event !== "snap") return;
           try {
-            hub.ingestFeed(JSON.parse(data));
-            backoff = BACKOFF_MIN_MS;
+            if (event === "snap") { hub.ingestFeed(JSON.parse(data)); backoff = BACKOFF_MIN_MS; }
+            else if (event === "worm") hub.ingestBreach(JSON.parse(data));
           } catch { /* a bad frame is skipped, not fatal */ }
         }, () => { lastBytes = now(); });
         watchdog = timers.setInterval(() => { if (now() - lastBytes > STALE_AFTER_MS) abort?.abort(); }, 5_000);

@@ -9,29 +9,27 @@
 
 export const BREACH_STATES = Object.freeze(["breaching", "breached", "gone"]);
 
-// The whole object a feed may send for a breach. `k` and `map` say what it is
-// and where; the other five are the payload. Any other key rejects the object.
-export const BREACH_KEYS = Object.freeze(["k", "map", "id", "state", "x", "y", "at"]);
+// The whole payload of a feed `worm` event. Any other key rejects the event.
+export const BREACH_KEYS = Object.freeze(["id", "state", "x", "y", "at"]);
 
-const ID = /^[A-Za-z0-9._:-]{1,64}$/;
+const ID = /^[0-9]{1,20}$/; // an opaque decimal-digit string
 const COORD_LIMIT = 10_000_000; // world centimetres; the biggest map is about 2.5 million wide
 const AT_MIN = 1_000_000_000; // unix seconds (2001)
 const AT_MAX = 4_000_000_000; // unix seconds (2096)
 
-// A breach object from the feed, or null. Strict on purpose: unknown keys,
+// A breach event payload from the feed, or null. Strict on purpose: unknown keys,
 // unknown states, non-numbers and odd ids are all refused, not repaired.
 export function validateBreach(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const keys = Object.keys(raw);
   if (keys.length !== BREACH_KEYS.length || !keys.every((key) => BREACH_KEYS.includes(key))) return null;
-  if (raw.k !== "worm" || typeof raw.map !== "string" || raw.map.length > 40) return null;
   if (typeof raw.id !== "string" || !ID.test(raw.id)) return null;
   if (!BREACH_STATES.includes(raw.state)) return null;
   const { x, y, at } = raw;
-  if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (!Number.isInteger(x) || !Number.isInteger(y)) return null;
   if (Math.abs(x) > COORD_LIMIT || Math.abs(y) > COORD_LIMIT) return null;
   if (typeof at !== "number" || !Number.isInteger(at) || at < AT_MIN || at > AT_MAX) return null;
-  return { id: raw.id, state: raw.state, map: raw.map, x, y, at };
+  return { id: raw.id, state: raw.state, x, y, at };
 }
 
 // How long each look lasts, measured from the moment the state began (`at`).

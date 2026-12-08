@@ -60,6 +60,13 @@ export function createChronicle({ max = 200 } = {}) {
     return events;
   }
 
+  function breachState(mapKey) {
+    const key = `${mapKey}:breach`;
+    let br = domains.get(key);
+    if (!br) domains.set(key, (br = { onsets: [], lines: [], known: new Map(), told: new Set(), suppressed: 0, lastDigest: -Infinity }));
+    return br;
+  }
+
   const WORM = {
     appeared: { type: "worm-stirs", text: (where) => `A great worm stirs ${where}.` },
     gone: { type: "worm-sinks", text: (where) => `The worm ${where} sinks beneath the sand.` }
@@ -94,35 +101,12 @@ export function createChronicle({ max = 200 } = {}) {
       const key = `${mapDef.key}:feed`;
       const prev = domains.get(key);
       const states = new Map(objects.map((o) => [o.i, o.st]));
-      const br = prev?.br || { onsets: [], lines: [], known: new Map(), told: new Set(), suppressed: 0, lastDigest: -Infinity };
-      domains.set(key, { states, br });
-      if (!prev) {
-        // The first pass only learns what is already there; nothing in flight is told or counted as new.
-        for (const o of objects) if (o.k === "breach") br.known.set(o.i, t);
-        return [];
-      }
+      domains.set(key, { states });
+      if (!prev) return [];
       const events = [];
       for (const o of objects) {
         const was = prev.states.get(o.i);
         const where = placePhrase(mapDef, o.x, o.y);
-        if (o.k === "breach") {
-          const isNew = !br.known.has(o.i);
-          br.known.set(o.i, t);
-          if (isNew && o.st !== "gone") {
-            br.onsets.push(t);
-            br.lines = br.lines.filter((at) => t - at < 60_000);
-            if (br.lines.length < BREACH_LINES_PER_MINUTE) {
-              br.lines.push(t);
-              br.told.add(o.i);
-              events.push(push(mapDef, o.st === "breached" ? "worm-breached" : "worm-breaching", o.x, o.y, breachLine(o.st, where), t));
-            } else br.suppressed += 1;
-          } else if (was === "breaching" && o.st === "breached" && br.told.has(o.i)) {
-            events.push(push(mapDef, "worm-breached", o.x, o.y, breachLine("breached", where), t));
-          }
-          // "Gone" is shown on the map, not told: three lines per breach would bury the rest of the Chronicle.
-          if (o.st === "gone") br.told.delete(o.i);
-          continue;
-        }
         if (o.k === "field") {
           const size = o.c === "flour" ? "flour sand" : `${o.c} spice`;
           if (o.st === "pre" && was !== "pre") {
@@ -136,9 +120,33 @@ export function createChronicle({ max = 200 } = {}) {
           else if (o.st === "landed" && was === "falling") events.push(push(mapDef, "ship-lands", o.x, o.y, `The fallen ship ${where} has settled; its holds are open.`, t));
         }
       }
-      // Housekeeping, then the digest for whatever was folded away.
+      return events;
+    },
+    // One breach event (the hub's {i, st, x, y} object). `live` is false for a replay of breaches
+    // that were already open when the stream joined: those are learned, not told or counted.
+    // Rate limit: three own lines per map per minute; the rest fold into one digest line.
+    observeBreach(mapDef, o, t, live = true) {
+      const br = breachState(mapDef.key);
+      const events = [];
+      const where = placePhrase(mapDef, o.x, o.y);
+      const isNew = !br.known.has(o.i);
+      const was = br.known.get(o.i)?.st;
+      br.known.set(o.i, { at: t, st: o.st });
+      if (isNew && o.st !== "gone" && live) {
+        br.onsets.push(t);
+        br.lines = br.lines.filter((at) => t - at < 60_000);
+        if (br.lines.length < BREACH_LINES_PER_MINUTE) {
+          br.lines.push(t);
+          br.told.add(o.i);
+          events.push(push(mapDef, o.st === "breached" ? "worm-breached" : "worm-breaching", o.x, o.y, breachLine(o.st, where), t));
+        } else br.suppressed += 1;
+      } else if (live && was === "breaching" && o.st === "breached" && br.told.has(o.i)) {
+        events.push(push(mapDef, "worm-breached", o.x, o.y, breachLine("breached", where), t));
+      }
+      // "Gone" is shown on the map, not told: three lines per breach would bury the rest of the Chronicle.
+      if (o.st === "gone") br.told.delete(o.i);
       br.onsets = br.onsets.filter((at) => t - at < HOUR_MS);
-      for (const [id, at] of br.known) if (t - at >= BREACH_REMEMBER_MS) { br.known.delete(id); br.told.delete(id); }
+      for (const [id, v] of br.known) if (t - v.at >= BREACH_REMEMBER_MS) { br.known.delete(id); br.told.delete(id); }
       if (br.suppressed > 0 && t - br.lastDigest >= BREACH_DIGEST_EVERY_MS) {
         events.push(push(mapDef, "worm-breaches", 0, 0, breachDigestLine(br.onsets.length), t));
         br.suppressed = 0;
