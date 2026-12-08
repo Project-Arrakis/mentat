@@ -189,13 +189,16 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
 
     drawn = [];
     drawStatic(S, perf, storms, reduced);
-    drawLive(objects, S, perf, wall, storms, reduced);
+    plates = [];
+    const chips = def.grid && view.layers.grid && view.layers.labels !== false ? sectorChips(S) : [];
+    drawLive(objects, S, perf, wall, storms, reduced, chips);
     drawMine(S);
     drawEruptions(S, perf, reduced);
     drawSelection(S, perf, objects, wall, reduced);
     drawOrigin(S);
     if (skin === "survey") drawVignette(S, perf, reduced, "over");
-    if (def.grid && view.layers.grid && view.layers.labels !== false) drawSectorLabels(S);
+    if (chips.length) drawSectorLabels(S, chips);
+    drawPlates(S);
     if (!def.image) drawNoArtCaption(S, x0, x1, y0);
   }
 
@@ -284,13 +287,14 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
 
   // Sector names (H2, G2, ...) as small chips at the corner of each sector. They are drawn last, so no marker
   // can hide one, and they slide along while a sector is partly off screen so the name stays readable when zoomed in.
-  function drawSectorLabels(S) {
+  function sectorChips(S) {
     const { x0, yTop, cellX, cellY, divisions } = SECTOR_GRID;
     const cellPx = cellX * cam.zoom;
-    if (cellPx < 30) return;
+    const chips = [];
+    if (cellPx < 30) return chips;
     const vl = cam.inset.l + 4; const vt = cam.inset.t + 4; const vr = cam.w - cam.inset.r - 4; const vb = cam.h - cam.inset.b - 4;
     ctx.save();
-    ctx.font = `700 12px ${S.font}`; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ctx.font = `700 12px ${S.font}`;
     for (let r = 0; r < divisions; r += 1) {
       for (let c = 0; c < divisions; c += 1) {
         const [left, top] = cam.toScreen(x0 + c * cellX, yTop - (r + 1) * cellY);
@@ -300,13 +304,65 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
         const w = Math.ceil(ctx.measureText(text).width) + 10; const hgt = 18;
         const px = Math.min(right - w - 3, Math.max(left + 3, vl));
         const py = Math.min(bottom - hgt - 3, Math.max(top + 3, vt));
-        ctx.globalAlpha = 0.95; ctx.fillStyle = S.chipBg;
-        ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(px, py, w, hgt, 4); else ctx.rect(px, py, w, hgt); ctx.fill();
-        ctx.globalAlpha = 1; ctx.strokeStyle = S.chipEdge; ctx.lineWidth = 1; ctx.stroke();
-        ctx.fillStyle = S.chipInk; ctx.fillText(text, px + 5, py + hgt / 2 + 0.5);
+        chips.push({ text, px, py, w, hgt });
       }
     }
     ctx.restore();
+    return chips;
+  }
+
+  function drawSectorLabels(S, chips) {
+    ctx.save();
+    ctx.font = `700 12px ${S.font}`; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    for (const { text, px, py, w, hgt } of chips) {
+      ctx.globalAlpha = 0.95; ctx.fillStyle = S.chipBg;
+      ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(px, py, w, hgt, 4); else ctx.rect(px, py, w, hgt); ctx.fill();
+      ctx.globalAlpha = 1; ctx.strokeStyle = S.chipEdge; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = S.chipInk; ctx.fillText(text, px + 5, py + hgt / 2 + 0.5);
+    }
+    ctx.restore();
+  }
+
+  // The word beside a breach ("Breaching", "Has breached", "Gone") on a solid plate in the sector chips' style, so it reads over
+  // the picture. It takes the first spot (below, above, beside, then the corners) that keeps clear of the other labels and the
+  // sector chips and stays inside the chart. When the view is so wide that no such spot exists (a phone showing a whole map: a
+  // sector is narrower than the plate), it takes the spot with the least overlap. Plates are drawn after the chips, so a plate is
+  // never hidden under one.
+  let plates = [];
+  function breachPlate(text, sx, sy, r, S, boxes, chips, alpha) {
+    ctx.save();
+    ctx.font = `700 12px ${S.font}`;
+    const w = Math.ceil(ctx.measureText(text).width) + 10; const hgt = 18;
+    ctx.restore();
+    const d = r * 0.7 + 2;
+    const spots = [[sx - w / 2, sy + r + 3], [sx - w / 2, sy - r - 3 - hgt], [sx + r + 4, sy - hgt / 2], [sx - r - 4 - w, sy - hgt / 2],
+      [sx + d, sy + d], [sx - d - w, sy + d], [sx + d, sy - d - hgt], [sx - d - w, sy - d - hgt], [sx - w / 2, sy + r + 3 + hgt + 3], [sx - w / 2, sy - r - 3 - 2 * hgt - 3]];
+    const rects = [...boxes, ...chips.map((c) => ({ l: c.px, t: c.py, r: c.px + c.w, b: c.py + c.hgt }))];
+    const area = (p, o) => Math.max(0, Math.min(p.r, o.r) - Math.max(p.l, o.l)) * Math.max(0, Math.min(p.b, o.b) - Math.max(p.t, o.t));
+    const lo = { x: cam.inset.l + 2, y: cam.inset.t + 2 }; const hi = { x: cam.w - cam.inset.r - 2, y: cam.h - cam.inset.b - 2 };
+    let best = null;
+    for (const [x, y] of spots) {
+      const px = Math.min(hi.x - w, Math.max(lo.x, x)); const py = Math.min(hi.y - hgt, Math.max(lo.y, y));
+      const box = { l: px, t: py, r: px + w, b: py + hgt };
+      const cost = rects.reduce((n, o) => n + area({ l: box.l - 2, t: box.t - 2, r: box.r + 2, b: box.b + 2 }, o), 0) + Math.hypot(px + w / 2 - sx, py + hgt / 2 - sy) * 0.01;
+      if (!best || cost < best.cost) best = { cost, px, py, box };
+      if (cost < 1) break;
+    }
+    boxes.push(best.box);
+    plates.push({ text, px: best.px, py: best.py, w, hgt, a: ctx.globalAlpha * alpha });
+  }
+
+  function drawPlates(S) {
+    ctx.save();
+    ctx.font = `700 12px ${S.font}`; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    for (const { text, px, py, w, hgt, a } of plates) {
+      ctx.globalAlpha = a; ctx.fillStyle = S.chipBg;
+      ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(px, py, w, hgt, 4); else ctx.rect(px, py, w, hgt); ctx.fill();
+      ctx.strokeStyle = S.chipEdge; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = S.chipInk; ctx.fillText(text, px + 5, py + hgt / 2 + 0.5);
+    }
+    ctx.restore();
+    plates = [];
   }
 
   function storm_heading(id, wall) {
@@ -503,7 +559,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     ctx.restore();
   }
 
-  function drawLive(objects, S, perf, wall, storms, reduced) {
+  function drawLive(objects, S, perf, wall, storms, reduced, chips = []) {
     const z = cam.zoom / cam.fitZoom;
     const avail = new Set(Object.keys(store.s.config?.icons || {}));
     const sweep = view.skin === "thumper" && !reduced ? ((perf / 7000) % 1) * TAU : null;
@@ -531,7 +587,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
         const look = breachLook(item.st, store.breachAge(item, wall));
         if (look.phase === "none") continue;
         r = drawBreach(ctx, S, look, sx, sy, perf, reduced, on ? 1 : 0.16);
-        if (view.layers.labels && look.phase !== "fade") label(breachLabel(item.st), sx, sy + r + 3, S, boxes);
+        if (view.layers.labels) breachPlate(breachLabel(item.st), sx, sy, r, S, boxes, chips, Math.min(1, look.alpha * 2));
         drawn.push({ item, sx, sy, r: 22, x: d.x, y: d.y });
         ctx.globalAlpha = 1;
         continue;

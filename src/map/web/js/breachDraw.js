@@ -1,7 +1,7 @@
 // breachDraw.js -- how a worm breach looks on the canvas, at its exact point.
 //
-// Breaching: rings churn outward from a darkening mound. Has breached: the
-// mound settles and fades. Gone: a short fade. Under reduced motion nothing
+// Breaching: rings churn outward from a darkening mound. Has breached, and
+// gone: the mound settles, holds, and fades. Under reduced motion nothing
 // moves: one ring and the mound are drawn still, and the mound dims in two
 // steps instead of fading. The context is passed in so this can be tested
 // without a browser. Returns the radius the mark takes up, in pixels.
@@ -33,10 +33,6 @@ export function drawBreach(ctx, S, look, sx, sy, perf, reduced, base = 1) {
     ctx.beginPath(); ctx.ellipse(sx, sy, 10, 7, 0, 0, TAU); ctx.stroke();
     ctx.globalAlpha = base * fade * 0.6; ctx.setLineDash([3, 3]); ctx.strokeStyle = `${S.ripple}1)`; ctx.lineWidth = 1.6;
     ctx.beginPath(); ctx.arc(sx, sy, 17, 0, TAU); ctx.stroke();
-  } else {
-    const a = reduced ? 0.5 : look.alpha;
-    ctx.globalAlpha = base * a * 0.8; ctx.setLineDash([3, 3]);
-    ctx.beginPath(); ctx.arc(sx, sy, reduced ? 17 : 17 - look.p * 9, 0, TAU); ctx.stroke();
   }
   ctx.restore();
   return 17;

@@ -17,7 +17,7 @@ import { validateBreach, BREACH_STATES } from "./web/js/breach.js";
 const STALE_AFTER_MS = 30_000;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
-// A breach lives about 105 s on the page (see web/js/breach.js); the feed's word is not trusted past 3 minutes.
+// A breach lives about 90 s on the page (see web/js/breach.js); the feed's word is not trusted past 3 minutes.
 const BREACH_MAX_AGE_MS = 180_000;
 const BREACH_MAX_SKEW_MS = 60_000;
 const MAX_BREACHES = 200;
@@ -250,7 +250,10 @@ export function createRealtimeHub({
     const rank = (st) => BREACH_STATES.indexOf(st);
     if (old && rank(b.state) < rank(old.st)) return;
     if (!old && [...index.values()].filter((o) => o.k === "breach").length >= MAX_BREACHES) return;
-    const o = { i: key, k: "breach", c: "", m: BREACH_MAP, x: b.x, y: b.y, z: 0, st: b.state, e: b.at * 1000, f: -1 };
+    // `e` is when the breach reached its look: for "gone" it keeps the time of the state before, so the mound it left
+    // behind is drawn for its full 45 s (the page names it Gone at once).
+    const e = b.state === "gone" && old ? old.e : b.at * 1000;
+    const o = { i: key, k: "breach", c: "", m: BREACH_MAP, x: b.x, y: b.y, z: 0, st: b.state, e, f: -1 };
     index.set(key, o);
     membership.add(BREACH_MAP);
     for (const ev of chronicle.observeBreach(MAPS[BREACH_MAP], o, t, ageMs <= LIVE_WITHIN_MS)) sendAll("chron", ev, BREACH_MAP);

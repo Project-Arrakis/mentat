@@ -71,7 +71,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .chron .chron-head { margin: 0; }
 .chron-head button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px; background: none; border: 0; text-align: left; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-2); }
 .chron-title { flex: none; }
-.chron-latest { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: none; letter-spacing: 0; font-size: 12px; color: var(--ink); }
+.chron-latest { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; line-height: 1.25; padding: 4px 0; text-transform: none; letter-spacing: 0; font-size: 12px; color: var(--ink); }
 .chev { flex: none; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg) translateY(-2px); }
 .chron:not(.collapsed) .chev { transform: rotate(-135deg); }
 .chron:not(.collapsed) .chron-latest { display: none; }
