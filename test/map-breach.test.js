@@ -4,7 +4,6 @@ import { readFileSync, readdirSync } from "node:fs";
 
 import { createRealtimeHub } from "../src/map/realtimeHub.js";
 import { createConsoleClient } from "../src/map/consoleClient.js";
-import { createConsoleClient } from "../src/map/consoleClient.js";
 import { createFeedSource } from "../src/map/feedSource.js";
 import { createChronicle } from "../src/map/chronicle.js";
 import { createHistory } from "../src/map/history.js";
