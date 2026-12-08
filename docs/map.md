@@ -257,7 +257,7 @@ The Chronicle keeps this light (a busy day brings about 135 breaches, in bursts)
 
 Not shown, on purpose: any prediction of when a worm will arrive anywhere, who or what it is after, a giant worm taking a spice field, a yield ring or a field's remaining life. Those stay design-only until they are settled with evidence.
 
-Rules the reader should follow: one snapshot per map set must contain every field and ship it knows (an absent id means gone); only the server's active dimension is reported; and a Hagga Basin snapshot merges every server process that serves that map. If the stream drops, the map removes the feed's objects and says the feed is paused. It never shows frozen state as live.
+Rules the reader should follow: one snapshot per map set must contain every field and ship it knows (an absent id means gone); only the server's active dimension is reported; and a Hagga Basin snapshot merges every server process that serves that map. A feed with only breach events is connected as soon as the stream opens. If the stream drops, the map removes the feed's objects and says the feed is paused. It never shows frozen state as live.
 
 The Chronicle (the page's feed of events) reports a field starting to bubble, erupting, a ship falling or landing, and worm breaches (above). It stays silent on the first snapshot, so a restart does not replay old events.
 

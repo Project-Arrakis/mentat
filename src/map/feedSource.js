@@ -25,6 +25,10 @@ export function createFeedSource({ client, hub, now = Date.now, log = () => {}, 
       let watchdog = null;
       try {
         const response = await client.openStream("/feed/v1/stream", { signal: abort.signal });
+        // An open stream is a connected feed. A reader that sends only `worm` events never sends a `snap`, so
+        // waiting for one would leave the feed marked paused for good. An unhealthy reader answers an error,
+        // openStream then throws (below), and a stream that ends is marked disconnected again.
+        if (!stopped) { hub.setFeedConnected(true); backoff = BACKOFF_MIN_MS; }
         const decoder = new TextDecoder();
         let lastBytes = now();
         const parser = createSseParser(({ event, data }) => {
