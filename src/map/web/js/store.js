@@ -250,6 +250,19 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
     }
     return pts;
   }
+  // The same path with the time of each point, [[t, x, y]], oldest first; at most `limit` of the newest points.
+  function trailTimed(id, until = null, limit = Infinity) {
+    const f = s.followTrails.get(id);
+    if (f) return limit < f.length ? f.slice(f.length - limit) : f.slice();
+    const pts = [];
+    for (let i = s.frames.length - 1; i >= 0 && pts.length < limit; i -= 1) {
+      const fr = s.frames[i];
+      if (until !== null && fr.t > until) continue;
+      const r = fr.o.find((q) => q[0] === id);
+      if (r) pts.push([fr.t, r[2], r[3]]);
+    }
+    return pts.reverse();
+  }
   function followTrail(id, on) {
     if (on && !s.followTrails.has(id)) { const e = s.live.get(id); s.followTrails.set(id, e ? [[now(), e.x, e.y]] : []); }
     if (!on) s.followTrails.delete(id);
@@ -262,5 +275,5 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), EventSourceImpl
   // How long ago a breach's current state began, on the clock being shown (the live one, or the replay's).
   const breachAge = (item, wall) => (s.scrub === null ? serverNow() : wall) - item.e;
 
-  return { s, on, serverNow, breachMarks, breachAge, loadConfig, openMap, drawable, livePos, trail, followTrail, setScrub, span, refreshStatic: () => refreshStatic(s.gen) };
+  return { s, on, serverNow, breachMarks, breachAge, loadConfig, openMap, drawable, livePos, trail, trailTimed, followTrail, setScrub, span, refreshStatic: () => refreshStatic(s.gen) };
 }
