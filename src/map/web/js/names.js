@@ -181,9 +181,10 @@ export function classifyLive(o) {
 // The picture of a kind, in the order to try. The names are the game's own map-marker pictures as the Console keeps them
 // (lower-case file name without the extension); a kind with no entry here, or whose picture is not installed, falls back to
 // the picture named like its subtype and then to a coloured dot. These are the roles the reference map gives the same kinds.
-// Kinds with NO game-extracted picture to use yet (no entry on purpose, they keep their dot or glyph): sandworms, storms,
-// hazards, and the House representatives and vendors the Console does not carry. scripts/map-icons.txt lists the files to
-// copy; the test suite keeps the two in step.
+// Sandworms, storms, hazards and ships use the game's own marker textures (named like the reference map names them), drawn on
+// a ring in the Console's style. Kinds with NO game picture found (they keep their dot or glyph): bank, control points,
+// checkpoints, loot containers, the tax collector, fire and poison hazards, and six House representatives. scripts/map-icons.txt
+// lists the files to copy; the test suite keeps the two in step.
 export const ICON_BY_KIND = Object.freeze({
   "res-azurite": ["azuriteore"], "res-basalt": ["basaltore"], "res-bauxite": ["bauxiteore"], "res-dolomite": ["dolomiterock"],
   "res-erythrite": ["erythriteore"], "res-jasmium": ["jasmiumore"], "res-magnetite": ["magnetiteore"], "res-rhyolite": ["rhyoliteore"],
@@ -193,7 +194,9 @@ export const ICON_BY_KIND = Object.freeze({
   "res-flour": ["floursand"],
   "spice-active": ["spicefieldlarge"], "spice-idle": ["spicefieldlarge"], "spice-live": ["spicefieldlarge"],
   "poi-station": ["ecolab"], "poi-cave": ["cave"], "poi-dungeon": ["dungeon"], "poi-sietch": ["sietch"], "poi-wreck": ["shipwreck"],
-  "live-ship": ["shipwreck"]
+  "live-ship": ["smallshipwreck", "shipwreck"],
+  "live-worm": ["mapsandworm"], "live-storm": ["mapsandstorm"],
+  "hazard-hazardquicksand": ["hazard_quicksand"], "hazard-hazarddrumsand": ["hazard_drumsand"], "hazard-hazardradiation": ["hazard_radiation"]
 });
 
 // Pictures by item category when the kind has none and the subtype names no picture.

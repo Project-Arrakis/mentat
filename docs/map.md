@@ -202,10 +202,10 @@ Storms are drawn flat: a translucent disc of the radius the server publishes (`M
 **Pictures.** The page draws the game's own map-marker pictures where the assets folder has them and a coloured dot where it does not, so the map works with none. `scripts/map-icons.txt` lists the files it uses. To stage just those, with a checksum list, ready to copy to the service:
 
 ```
-scripts/sync-map-assets.sh --icons <console>/web/public/images/maps /tmp/kynes-icons
+scripts/sync-map-assets.sh --icons <console>/web/public/images/maps /tmp/kynes-icons [<folder-of-game-textures>]
 ```
 
-Pictures are never committed here. Sandworms, storms and hazards have no picture yet and keep their drawn glyph; the House representatives and vendors the Console does not carry keep a dot.
+Pictures are never committed here. Sandworms, storms, the three hazard zones (quicksand, drumsand, radiation) and fallen ships use the game's own map-marker textures. A Console install does not carry them, so each operator extracts them from their own game files (the texture names are `T_UI_IconMapMarkerSandworm_D`, `...Sandstorm_D`, `...EnvQuicksandHatching_D`, `...EnvDrumsandHatching_D`, `...EnvRadiation_D` and `...SalvageShip_D`), scales each to 80 x 80, draws it on a ring in the Console icons' style and saves it as a lossless WebP under the names in `scripts/map-icons.txt` (`mapsandworm`, `mapsandstorm`, `hazard_quicksand`, `hazard_drumsand`, `hazard_radiation`, `smallshipwreck`). Put them in one folder and pass it as the third argument of `--icons`. A few more (spice field, seismic probe, objective, encounter, intel, lore, respawn, vendor) are listed for places whose subtype is named like them. Without a file the page draws a dot or its own glyph. Fire and poison hazards, banks, control points, checkpoints, loot containers, the tax collector and six House representatives have no game picture and keep a dot.
 
 ## Where each kind of place comes from (design; not built yet)
 

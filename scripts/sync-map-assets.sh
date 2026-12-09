@@ -12,7 +12,10 @@
 # Only the icons the page draws (the names in scripts/map-icons.txt), into a staging folder with a SHA256SUMS list,
 # ready to copy to the service's assets folder:
 #
-#   scripts/sync-map-assets.sh --icons <console-images-dir> <stage-dir>
+#   scripts/sync-map-assets.sh --icons <console-images-dir> <stage-dir> [<extra-dir>]
+#
+# The optional extra folder holds game map-marker textures converted to the same size (see docs/map.md); a name not found
+# in the Console folder is taken from there.
 set -euo pipefail
 
 mode=all
@@ -21,9 +24,11 @@ if [[ "${1:-}" == "--icons" ]]; then
   shift
 fi
 src="${1:-}"
+extra=""
 dst="${2:-}"
+if [[ "$mode" == "icons" ]]; then extra="${3:-}"; fi
 if [[ -z "$src" || -z "$dst" ]]; then
-  echo "usage: $0 [--icons] <console-images-dir> <target-dir>" >&2
+  echo "usage: $0 [--icons] <console-images-dir> <target-dir> [<extra-dir> with --icons]" >&2
   exit 2
 fi
 if [[ ! -d "$src" ]]; then
@@ -45,8 +50,11 @@ if [[ "$mode" == "icons" ]]; then
     if [[ -f "$src/$name" ]]; then
       install -m 0644 "$src/$name" "$dst/$name"
       count=$((count + 1))
+    elif [[ -n "$extra" && -f "$extra/$name" ]]; then
+      install -m 0644 "$extra/$name" "$dst/$name"
+      count=$((count + 1))
     else
-      echo "warning: $name is not in $src; the page will draw a dot for it" >&2
+      echo "warning: $name is not in $src or the extra folder; the page will draw a dot for it" >&2
       missing=$((missing + 1))
     fi
   done < "$list"

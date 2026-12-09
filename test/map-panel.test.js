@@ -269,6 +269,17 @@ test("icons: a kind takes its own picture, then the one named like its subtype, 
   assert.equal(iconFor(classifyLive({ i: "s:1", k: "ship", c: "x", x: 0, y: 0, z: 0 }), avail), "shipwreck", "ready for the ship feed");
   assert.equal(iconFor(stat("hazard", "Hazard_Quicksand", 7), avail), null, "no picture is installed for it: a dot is drawn");
   assert.equal(iconFor(classifyLive({ i: "w:1", k: "worm", x: 0, y: 0, z: 0 }), avail), null);
+  const twins = new Set([...avail, "mapsandworm", "mapsandstorm", "hazard_quicksand", "hazard_drumsand", "hazard_radiation", "smallshipwreck"]);
+  assert.equal(iconFor(classifyLive({ i: "w:1", k: "worm", x: 0, y: 0, z: 0 }), twins), "mapsandworm");
+  assert.equal(iconFor(classifyLive({ i: "w:2", k: "breach", x: 0, y: 0, z: 0 }), twins), "mapsandworm");
+  assert.equal(iconFor(classifyLive({ i: "s:1", k: "storm", x: 0, y: 0, z: 0 }), twins), "mapsandstorm");
+  assert.equal(iconFor(classifyLive({ i: "s:2", k: "coriolis", x: 0, y: 0, z: 0 }), twins), "mapsandstorm");
+  assert.equal(iconFor(stat("hazard", "Hazard_Quicksand", 7), twins), "hazard_quicksand");
+  assert.equal(iconFor(stat("hazard", "Hazard_Drumsand", 8), twins), "hazard_drumsand");
+  assert.equal(iconFor(stat("hazard", "Hazard_Radiation", 9), twins), "hazard_radiation");
+  assert.equal(iconFor(classifyLive({ i: "x:1", k: "ship", c: "x", x: 0, y: 0, z: 0 }), twins), "smallshipwreck", "the game's salvage-ship picture first, the Console's shipwreck otherwise");
+  assert.equal(iconForKind("live-worm", null, twins), "mapsandworm");
+  assert.equal(iconForKind("live-storm", null, new Set()), null, "no file: the row keeps its dot");
   assert.equal(iconFor(stat("scrap", "ScrapMetalPart", 1), new Set()), null, "the page works with no pictures at all");
   assert.equal(iconForKind("res-saguaro", null, new Set(["resourcesaguarorawr"])), "resourcesaguarorawr");
   assert.equal(iconForKind("res-saguaro", null, new Set()), null);

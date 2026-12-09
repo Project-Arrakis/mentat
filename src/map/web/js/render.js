@@ -557,7 +557,10 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
       if (!visible(item)) continue;
       if (item.cat === "storm" || item.cat === "coriolis") {
         const [sx, sy] = cam.toScreen(d.x, d.y);
-        ctx.fillStyle = S.sand; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, TAU); ctx.fill();
+        const stormKey = iconFor(item, avail);
+        const stormPic = stormKey && icon(stormKey, view.skin);
+        if (stormPic) ctx.drawImage(stormPic, sx - 11, sy - 11, 22, 22);
+        else { ctx.fillStyle = S.sand; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, TAU); ctx.fill(); }
         drawn.push({ item, sx, sy, r: 14, x: d.x, y: d.y });
         if (view.layers.labels) label(item.title, sx, sy + 8, S, boxes);
         continue;
