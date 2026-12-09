@@ -66,7 +66,7 @@ test("kinds: idle spice fields are off to start with; active blows and live fiel
   const idle = stat("spice", "Large", 1); const active = stat("spice_active", "Large", 2);
   assert.equal(itemShown(idle, s.off, []), false);
   assert.equal(itemShown(active, s.off, []), true);
-  const field = classifyLive({ i: "f:1", k: "field", c: "large", x: 0, y: 0, z: 0, st: "pre" });
+  const field = Object.assign(classifyLive({ i: "f:1", k: "field", c: "large", x: 0, y: 0, z: 0 }), { st: "pre" });
   assert.equal(itemShown(field, s.off, []), true);
 });
 
@@ -101,7 +101,7 @@ test("tree: a count never reads 0 / 0; a partial count says what the second numb
 test("tree: counts follow the switches, groups sum their rows, live rows count what the server reports", () => {
   const items = [stat("ore", "AzuriteOre", 1), stat("ore", "AzuritePickup", 2), stat("ore", "BasaltOre", 3), stat("spice", "Large", 4), stat("spice_active", "Large", 5)];
   const live = [classifyLive({ i: "w:1", k: "worm", x: 0, y: 0, z: 0 }), classifyLive({ i: "w:2", k: "worm", x: 0, y: 0, z: 0 }), classifyLive({ i: "s:1", k: "storm", x: 0, y: 0, z: 0 }),
-    classifyLive({ i: "f:1", k: "field", c: "large", x: 0, y: 0, z: 0, st: "pre" }), classifyLive({ i: "f:2", k: "field", c: "large", x: 0, y: 0, z: 0, st: "post" })];
+    Object.assign(classifyLive({ i: "f:1", k: "field", c: "large", x: 0, y: 0, z: 0 }), { st: "pre" }), Object.assign(classifyLive({ i: "f:2", k: "field", c: "large", x: 0, y: 0, z: 0 }), { st: "post" })];
   const off = new Set([...DEFAULT_OFF, "res-basalt"]);
   const tree = buildTree({ items, live, off });
   const res = tree.groups.find((g) => g.key === "resource");
