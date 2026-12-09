@@ -4,39 +4,40 @@
 // know them as Imperial Testing Stations and so on. Everything the page shows
 // or searches goes through classify().
 
+import { MATERIALS, staticKind, liveKind } from "./kinds.js";
+
 // category key -> label, colour (fallback dot / halo), landmark (always drawn as a full icon with a label)
 export const CATEGORIES = {
-  station: { label: "Imperial Testing Stations", short: "Testing Stations", color: "#7fd1ff", landmark: true, group: "Destinations" },
-  cave: { label: "Caves", short: "Caves", color: "#c9a7ff", landmark: true, group: "Destinations" },
-  dungeon: { label: "Dungeons", short: "Dungeons", color: "#ff9a7a", landmark: true, group: "Destinations" },
-  sietch: { label: "Sietches", short: "Sietches", color: "#ffd27a", landmark: true, group: "Destinations" },
-  wreck: { label: "Shipwrecks", short: "Shipwrecks", color: "#b8c4cc", landmark: true, group: "Destinations" },
-  trading: { label: "Trading & Taxis", short: "Trading", color: "#9be39b", landmark: true, group: "Destinations" },
-  fortress: { label: "Fortresses", short: "Fortresses", color: "#ff7a7a", landmark: true, group: "Destinations" },
-  poi: { label: "Points of Interest", short: "Points of Interest", color: "#e9d9a6", landmark: false, group: "Destinations" },
-  trainer: { label: "Trainers", short: "Trainers", color: "#f2b0ff", landmark: false, group: "People" },
-  house: { label: "House Representatives", short: "Houses", color: "#ffe08a", landmark: false, group: "People" },
-  enemy: { label: "Enemy Camps & Outposts", short: "Enemy camps", color: "#ff5c5c", landmark: false, group: "Danger" },
-  hazard: { label: "Hazard Zones", short: "Hazards", color: "#ff9d3d", landmark: false, group: "Danger" },
-  ore: { label: "Ores & Metals", short: "Ore", color: "#8fb7d9", landmark: false, group: "Resources" },
-  scrap: { label: "Scrap & Wrecks", short: "Scrap", color: "#a9a9a9", landmark: false, group: "Resources" },
-  flora: { label: "Plants & Fibres", short: "Plants", color: "#8fd17a", landmark: false, group: "Resources" },
-  spice: { label: "Spice Fields", short: "Spice", color: "#ff9a2e", landmark: true, group: "Spice" },
-  spice_active: { label: "Spice Blows (active)", short: "Active spice", color: "#ffb347", landmark: true, group: "Spice" },
-  flour: { label: "Flour Sand", short: "Flour sand", color: "#e8dcc0", landmark: false, group: "Spice" },
-  field: { label: "Spice Blows (live)", short: "Blowing now", color: "#ffb347", landmark: true, group: "Spice", live: true },
-  ship: { label: "Fallen Ships", short: "Fallen ships", color: "#d9e2e8", landmark: true, group: "Destinations", live: true },
-  worm: { label: "Sandworms", short: "Worms", color: "#ff6a3d", landmark: true, group: "Live", live: true },
-  breach: { label: "Worm breaches", short: "Breaches", color: "#ff6a3d", landmark: false, group: "Live", live: true },
-  storm: { label: "Sandstorms", short: "Storms", color: "#e0b070", landmark: true, group: "Live", live: true },
-  coriolis: { label: "Coriolis Storm", short: "Coriolis", color: "#e0b070", landmark: true, group: "Live", live: true },
-  npc: { label: "NPCs", short: "NPCs", color: "#d98a8a", landmark: false, group: "Live", live: true },
-  civilian: { label: "Civilians", short: "Civilians", color: "#9bb0d9", landmark: false, group: "Live", live: true },
-  vehicle: { label: "Vehicles", short: "Vehicles", color: "#d9c28a", landmark: false, group: "Live", live: true },
-  player: { label: "Players", short: "Players", color: "#ffffff", landmark: true, group: "Live", live: true }
+  station: { label: "Imperial Testing Stations", short: "Testing Stations", color: "#7fd1ff", landmark: true },
+  cave: { label: "Caves", short: "Caves", color: "#c9a7ff", landmark: true },
+  dungeon: { label: "Dungeons", short: "Dungeons", color: "#ff9a7a", landmark: true },
+  sietch: { label: "Sietches", short: "Sietches", color: "#ffd27a", landmark: true },
+  wreck: { label: "Shipwrecks", short: "Shipwrecks", color: "#b8c4cc", landmark: true },
+  trading: { label: "Trading & Taxis", short: "Trading", color: "#9be39b", landmark: true },
+  fortress: { label: "Fortresses", short: "Fortresses", color: "#ff7a7a", landmark: true },
+  poi: { label: "Points of Interest", short: "Points of Interest", color: "#e9d9a6", landmark: false },
+  trainer: { label: "Trainers", short: "Trainers", color: "#f2b0ff", landmark: false },
+  house: { label: "House Representatives", short: "Houses", color: "#ffe08a", landmark: false },
+  enemy: { label: "Enemy Camps & Outposts", short: "Enemy camps", color: "#ff5c5c", landmark: false },
+  hazard: { label: "Hazard Zones", short: "Hazards", color: "#ff9d3d", landmark: false },
+  ore: { label: "Ores & Metals", short: "Ore", color: "#8fb7d9", landmark: false },
+  scrap: { label: "Scrap & Wrecks", short: "Scrap", color: "#a9a9a9", landmark: false },
+  flora: { label: "Plants & Fibres", short: "Plants", color: "#8fd17a", landmark: false },
+  spice: { label: "Spice Fields", short: "Spice", color: "#ff9a2e", landmark: true },
+  spice_active: { label: "Spice Blows (active)", short: "Active spice", color: "#ffb347", landmark: true },
+  flour: { label: "Flour Sand", short: "Flour sand", color: "#e8dcc0", landmark: false },
+  field: { label: "Spice Blows (live)", short: "Blowing now", color: "#ffb347", landmark: true, live: true },
+  ship: { label: "Fallen Ships", short: "Fallen ships", color: "#d9e2e8", landmark: true, live: true },
+  worm: { label: "Sandworms", short: "Worms", color: "#ff6a3d", landmark: true, live: true },
+  breach: { label: "Worm breaches", short: "Breaches", color: "#ff6a3d", landmark: false, live: true },
+  storm: { label: "Sandstorms", short: "Storms", color: "#e0b070", landmark: true, live: true },
+  coriolis: { label: "Coriolis Storm", short: "Coriolis", color: "#e0b070", landmark: true, live: true },
+  npc: { label: "NPCs", short: "NPCs", color: "#d98a8a", landmark: false, live: true },
+  civilian: { label: "Civilians", short: "Civilians", color: "#9bb0d9", landmark: false, live: true },
+  vehicle: { label: "Vehicles", short: "Vehicles", color: "#d9c28a", landmark: false, live: true },
+  player: { label: "Players", short: "Players", color: "#ffffff", landmark: true, live: true }
 };
 
-export const GROUP_ORDER = ["Destinations", "Spice", "Resources", "People", "Danger", "Live"];
 
 // Words people type -> categories. Matching is on the haystack, so "lab" finds testing stations.
 const SYNONYMS = {
@@ -69,8 +70,6 @@ const SYNONYMS = {
   vehicle: "vehicle buggy bike ornithopter thopter",
   player: "player"
 };
-
-const MATERIALS = { azurite: "Copper", basalt: "Basalt", bauxite: "Aluminium", dolomite: "Carbon", erythrite: "Erythrite", jasmium: "Jasmium", magnetite: "Iron", rhyolite: "Granite", stravidium: "Stravidium", titanium: "Titanium" };
 
 export function humanize(raw) {
   return String(raw || "")
@@ -126,8 +125,12 @@ export function classifyStatic(row) {
   const cat = staticCategory(row);
   const title = staticTitle(row, cat);
   const info = CATEGORIES[cat];
+  const kind = staticKind(cat, key(row.subtype || row.name), title);
   return {
     uid: `s:${row.type}:${row.id}`,
+    kk: kind.key,
+    group: kind.group,
+    kindLabel: kind.label,
     live: false,
     cat,
     title,
@@ -163,6 +166,7 @@ export function classifyLive(o) {
   const info = CATEGORIES[cat];
   return {
     uid: `l:${o.i}`,
+    kk: liveKind(cat),
     live: true,
     cat,
     title,
@@ -174,27 +178,44 @@ export function classifyLive(o) {
   };
 }
 
-// The picture for a static item, if the install has it.
+// The picture of a kind, in the order to try. The names are the game's own map-marker pictures as the Console keeps them
+// (lower-case file name without the extension); a kind with no entry here, or whose picture is not installed, falls back to
+// the picture named like its subtype and then to a coloured dot. These are the roles the reference map gives the same kinds.
+// Sandworms, storms, hazards and ships use the game's own marker textures (named like the reference map names them), drawn on
+// a ring in the Console's style. Kinds with NO game picture found (they keep their dot or glyph): bank, control points,
+// checkpoints, loot containers, the tax collector, fire and poison hazards, and six House representatives. scripts/map-icons.txt
+// lists the files to copy; the test suite keeps the two in step.
+export const ICON_BY_KIND = Object.freeze({
+  "res-azurite": ["azuriteore"], "res-basalt": ["basaltore"], "res-bauxite": ["bauxiteore"], "res-dolomite": ["dolomiterock"],
+  "res-erythrite": ["erythriteore"], "res-jasmium": ["jasmiumore"], "res-magnetite": ["magnetiteore"], "res-rhyolite": ["rhyoliteore"],
+  "res-stravidium": ["stravidiumore"], "res-titanium": ["titaniumore"],
+  "res-scrapmetal": ["scrapmetalwreckage"], "res-fuelcell": ["fuelcellwreckage"],
+  "res-primrose": ["primrosefield"], "res-brittlebush": ["plantfiber"], "res-saguaro": ["resourcesaguarorawr"], "res-plantfiber": ["plantfiber"],
+  "res-flour": ["floursand"],
+  "spice-active": ["spicefieldlarge"], "spice-idle": ["spicefieldlarge"], "spice-live": ["spicefieldlarge"],
+  "poi-station": ["ecolab"], "poi-cave": ["cave"], "poi-dungeon": ["dungeon"], "poi-sietch": ["sietch"], "poi-wreck": ["shipwreck"],
+  "live-ship": ["smallshipwreck", "shipwreck"],
+  "live-worm": ["mapsandworm"], "live-storm": ["mapsandstorm"],
+  "hazard-hazardquicksand": ["hazard_quicksand"], "hazard-hazarddrumsand": ["hazard_drumsand"], "hazard-hazardradiation": ["hazard_radiation"]
+});
+
+// Pictures by item category when the kind has none and the subtype names no picture.
+const ICON_BY_CAT = { enemy: "enemycamp", poi: "explorationpointofinterest" };
+
 export function iconFor(item, available) {
-  if (item.live) {
-    if (item.icon && available.has(item.icon)) return item.icon;
-    if (item.cat === "player" && available.has("characters")) return "characters";
-    if (item.cat === "field") return [item.sub === "flour" ? "floursand" : `spicefield${item.sub}`, "spicefieldlarge"].find((c) => available.has(c)) || null;
-    if (item.cat === "ship") return ["shipwreck"].find((c) => available.has(c)) || null;
-    return null;
-  }
+  if (item.live && item.cat === "field") return [item.sub === "flour" ? "floursand" : `spicefield${item.sub}`, "spicefieldlarge"].find((c) => available.has(c)) || null;
+  const byKind = ICON_BY_KIND[item.kk];
+  if (byKind) { const hit = byKind.find((c) => available.has(c)); if (hit) return hit; }
+  if (item.live) return null;
   const sub = item.sub;
-  const candidates = [sub, sub.replace(/pickup$/, "ore"), sub.replace(/pickup$/, "rock")];
-  if (item.cat === "spice" || item.cat === "spice_active") candidates.push("spicefieldlarge");
-  if (item.cat === "flour") candidates.push("floursand");
-  if (item.cat === "flora") candidates.push("plantfiber");
-  if (item.cat === "station") candidates.push("ecolab");
-  if (item.cat === "scrap") candidates.push("scrapmetalwreckage");
-  if (item.cat === "wreck") candidates.push("shipwreck");
-  if (item.cat === "enemy") candidates.push("enemycamp");
-  if (item.cat === "poi") candidates.push("explorationpointofinterest");
-  for (const c of candidates) if (c && available.has(c)) return c;
+  for (const c of [sub, sub.replace(/pickup$/, "ore"), sub.replace(/pickup$/, "rock"), ICON_BY_CAT[item.cat]]) if (c && available.has(c)) return c;
   return null;
+}
+
+// The picture of a row of the panel: from an item of the kind if there is one, else from the kind alone.
+export function iconForKind(kk, sampleItem, available) {
+  if (sampleItem) return iconFor(sampleItem, available);
+  return (ICON_BY_KIND[kk] || []).find((c) => available.has(c)) || null;
 }
 
 export function matchesQuery(item, tokens) {

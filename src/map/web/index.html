@@ -29,27 +29,38 @@
   </div>
 </header>
 
-<aside class="panel atlas" id="atlas" aria-label="Atlas">
+<aside class="panel atlas" id="atlas" aria-label="Atlas: find places and choose what the map shows">
   <div class="sheet-head">
     <button type="button" class="handle" id="atlas-handle" aria-label="Show more or less of the Atlas" aria-expanded="false"><i aria-hidden="true"></i></button>
     <span class="sheet-title">Atlas</span>
     <button type="button" class="sheet-close" data-close="atlas" aria-label="Close the Atlas">&times;</button>
   </div>
   <div class="search">
-    <label class="sr" for="q">Search places, resources and creatures</label>
-    <input id="q" type="search" placeholder="Find a place, resource or creature…" autocomplete="off" spellcheck="false">
+    <label class="sr" for="q">Find a known place</label>
+    <input id="q" type="search" placeholder="Find a known place…" autocomplete="off" spellcheck="false">
     <button type="button" class="q-clear" id="q-clear" aria-label="Clear the search" hidden>&times;</button>
     <kbd class="slash" id="q-slash" aria-hidden="true">/</kbd>
   </div>
-  <div class="chips" id="chips" role="group" aria-label="Quick finds"></div>
-  <div class="results-head"><span id="results-title">Nearest to the centre of your view</span><button type="button" class="link" id="clear-focus" hidden>Clear</button></div>
-  <ul class="results" id="results" aria-live="polite"></ul>
-  <details class="layers" id="layers-box">
-    <summary>Layers &amp; filters</summary>
-    <div id="layers"></div>
-    <div class="sets" id="sets"></div>
-  </details>
+  <p class="searchnote" id="search-note" role="status" hidden><span id="search-note-text">The map shows matches only</span> &middot; <button type="button" class="link" id="search-clear">Clear</button></p>
+  <ul class="results" id="results" aria-live="polite" hidden></ul>
+  <div class="filters" id="filters">
+    <div class="filters-head"><span class="filters-title">Filters</span><span class="fcount" id="fcount"></span></div>
+    <div class="bulk">
+      <button type="button" class="btn" id="show-all" title="Turn on every kind and every live layer. The display options stay as they are">Show all</button>
+      <button type="button" class="btn" id="hide-all" title="Turn off every kind and every live layer. The display options stay as they are">Hide all</button>
+    </div>
+    <div class="layers" id="layers"></div>
+    <details class="fold" id="display-fold" data-fold="display">
+      <summary>Map display</summary>
+      <div class="items" id="display"></div>
+    </details>
+    <details class="fold" id="sets-fold" data-fold="sets">
+      <summary>Saved filters</summary>
+      <div class="sets" id="sets"></div>
+    </details>
+  </div>
 </aside>
+<button type="button" class="rail-tab" id="atlas-tab" aria-expanded="true" aria-controls="atlas" aria-label="Hide the side panel" title="Hide the side panel"><span aria-hidden="true">&lsaquo;</span></button>
 
 <div class="rail" id="rail">
   <aside class="panel dossier" id="dossier" aria-label="Dossier" hidden></aside>
@@ -82,7 +93,7 @@
 </div>
 
 <div class="hint" id="hint" role="note" hidden>
-  <p><b>First time here?</b> Drag the map to move it and scroll or pinch to zoom. Find places and creatures with the Atlas search.</p>
+  <p><b>First time here?</b> Drag the map to move it and scroll or pinch to zoom. Find places with the search box and choose what the map shows in the Atlas.</p>
   <div class="hint-actions"><button type="button" class="btn" id="hint-help">How it works</button><button type="button" class="btn primary" id="hint-ok">Got it</button></div>
 </div>
 
@@ -121,7 +132,7 @@
     </ul>
     <h3>Find things</h3>
     <ul>
-      <li>Type in the search box or press a quick chip. Matches light up; the rest fall back.</li>
+      <li>Type in the search box: the map shows only the matches, nearest first. A match whose kind is switched off says so; click it to switch the kind on. The switches in the Atlas choose which kinds are drawn. A shared link carries them.</li>
       <li><b>Prescience</b> (the bar at the bottom) scrubs back through what the server has recorded of worms and storms. <b>LIVE</b> returns to now.</li>
     </ul>
     <h3>Keys</h3>

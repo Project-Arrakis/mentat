@@ -8,7 +8,8 @@
 // Motion (sand streaming through a storm, ripples from worms, eruptions) is
 // drawn from real positions; under prefers-reduced-motion it becomes static.
 
-import { CATEGORIES, iconFor, matchesQuery } from "./names.js";
+import { CATEGORIES, iconFor } from "./names.js";
+import { itemShown } from "./filters.js";
 import { SECTOR_GRID } from "./place.js";
 import { breachLook, breachLabel } from "./breach.js";
 import { drawBreach } from "./breachDraw.js";
@@ -125,19 +126,11 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
   }
 
   // ---- visibility / spotlight -----------------------------------------------------
-  function visible(item) {
-    const L = view.layers;
-    if (L.cats[item.cat] === false) return false;
-    const sub = L.subs[item.cat];
-    if (sub && item.sub && sub[item.sub] === false) return false;
-    return true;
-  }
-  function lit(item) {
-    if (view.focus && !view.focus.has(item.cat)) return false;
-    if (view.tokens.length && !matchesQuery(item, view.tokens)) return false;
-    return true;
-  }
-  const spotlightOn = () => Boolean(view.focus) || view.tokens.length > 0;
+  // An item is drawn when its kind is on and it matches the words typed in the search box. Pointing at a row of the
+  // panel (when Highlight on hover is on) rings that kind and dims the rest.
+  function visible(item) { return itemShown(item, view.off, view.tokens); }
+  function lit(item) { return !view.hoverKind || item.kk === view.hoverKind; }
+  const spotlightOn = () => Boolean(view.hoverKind) || view.tokens.length > 0;
 
   function stormsNow(list) {
     return list.filter((d) => d.item.cat === "storm" || d.item.cat === "coriolis");
@@ -170,7 +163,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     ctx.fillStyle = skin === "survey" ? "#bfa570" : "#06241b";
     ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     ctx.restore();
-    if (bg) ctx.drawImage(bg, x0, y0, x1 - x0, y1 - y0);
+    if (bg && view.layers.picture !== false) ctx.drawImage(bg, x0, y0, x1 - x0, y1 - y0);
     if (view.layers.iceShelf && def.overlays?.iceShelf) {
       const ice = image(def.overlays.iceShelf);
       if (ice) { ctx.globalAlpha = 0.9; ctx.drawImage(ice, x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1; }
@@ -186,7 +179,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
 
     const objects = store.drawable(wall);
     const storms = stormsNow(objects);
-    drawStorms(storms, S, perf, reduced);
+    drawStorms(storms, S);
     if (view.layers.trails) drawTrails(objects, S, wall);
 
     drawn = [];
@@ -367,39 +360,21 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     plates = [];
   }
 
-  function storm_heading(id, wall) {
-    const pts = store.trail(id, store.s.scrub === null ? null : wall);
-    if (pts.length < 2) return 0;
-    const a = pts[Math.max(0, pts.length - 6)]; const z = pts[pts.length - 1];
-    return Math.hypot(z[0] - a[0], z[1] - a[1]) < 50 ? 0 : Math.atan2(z[1] - a[1], z[0] - a[0]);
-  }
-
-  function drawStorms(storms, S, perf, reduced) {
-    if (!view.layers.cats.storm && !view.layers.cats.coriolis) return;
+  // A storm is drawn flat: the area it covers (the radius the server publishes; the game reports no real shape) as a
+  // translucent disc with a dashed edge, and its marker on top. The animated cloud is not drawn yet.
+  function drawStorms(storms, S) {
+    if (view.layers.stormArea === false) return;
     const R = (store.s.config?.stormRadiusUu || 60000) * cam.zoom;
     for (const d of storms) {
-      if (view.layers.cats[d.item.cat] === false) continue;
+      if (!visible(d.item)) continue;
       const [sx, sy] = cam.toScreen(d.x, d.y);
       if (sx < -R || sy < -R || sx > cam.w + R || sy > cam.h + R) continue;
-      const g = ctx.createRadialGradient(sx, sy, R * 0.1, sx, sy, R);
-      g.addColorStop(0, S.stormA); g.addColorStop(0.7, S.stormA.replace(/[\d.]+\)$/, ".18)")); g.addColorStop(1, S.stormB);
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, R, 0, TAU); ctx.fill();
-      const heading = storm_heading(d.item.id, 0);
-      const n = reduced ? 0 : Math.min(160, Math.floor(R / 3));
-      ctx.strokeStyle = S.sand; ctx.lineWidth = 1;
-      const cos = Math.cos(heading); const sin = Math.sin(heading);
-      for (let i = 0; i < n; i += 1) {
-        const speed = 0.00005 + hash(i * 3 + 1) * 0.00007;
-        const p = (perf * speed + hash(i)) % 1;
-        const along = (p * 2 - 1) * R;
-        const across = (hash(i * 7 + 2) * 2 - 1) * R;
-        if (along * along + across * across > R * R) continue;
-        const px = sx + along * cos - across * sin; const py = sy + along * sin + across * cos;
-        const len = 6 + hash(i + 9) * 16;
-        ctx.globalAlpha = Math.sin(p * Math.PI) * 0.7;
-        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + cos * len, py + sin * len); ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
+      ctx.save();
+      ctx.fillStyle = S.stormA.replace(/[\d.]+\)$/, ".2)");
+      ctx.beginPath(); ctx.arc(sx, sy, R, 0, TAU); ctx.fill();
+      ctx.setLineDash([8, 6]); ctx.lineWidth = 1.5; ctx.strokeStyle = S.sand; ctx.globalAlpha = 0.85;
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -410,7 +385,7 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     const shown = [];
     for (const d of objects) {
       const history = d.item.cat === "worm" || d.item.cat === "storm";
-      if (!(history || store.s.followTrails.has(d.item.id)) || view.layers.cats[d.item.cat] === false) continue;
+      if (!(history || store.s.followTrails.has(d.item.id)) || !visible(d.item)) continue;
       shown.push({ d, history });
     }
     const pick = view.hoverUid || view.selectedUid;
@@ -579,12 +554,13 @@ export function createRenderer({ canvas, cam, store, view, onNeedFrame }) {
     const boxes = [];
     for (const d of objects) {
       const item = d.item;
-      if (view.layers.cats[item.cat] === false) continue;
-      const sub = view.layers.subs[item.cat];
-      if (sub && item.sub && sub[item.sub] === false) continue;
+      if (!visible(item)) continue;
       if (item.cat === "storm" || item.cat === "coriolis") {
         const [sx, sy] = cam.toScreen(d.x, d.y);
-        ctx.fillStyle = S.sand; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, TAU); ctx.fill();
+        const stormKey = iconFor(item, avail);
+        const stormPic = stormKey && icon(stormKey, view.skin);
+        if (stormPic) ctx.drawImage(stormPic, sx - 11, sy - 11, 22, 22);
+        else { ctx.fillStyle = S.sand; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, TAU); ctx.fill(); }
         drawn.push({ item, sx, sy, r: 14, x: d.x, y: d.y });
         if (view.layers.labels) label(item.title, sx, sy + 8, S, boxes);
         continue;

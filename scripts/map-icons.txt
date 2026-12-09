@@ -1,0 +1,83 @@
+# The map icons the page may draw: file names in a Dune Docker Console install (console/web/public/images/maps).
+# One name per line; nothing else is copied by "sync-map-assets.sh --icons". These are the game's own map-marker pictures
+# as the Console ships them. The page works without any of them (a coloured dot is drawn instead).
+# Keep in step with ICON_BY_KIND in src/map/web/js/names.js (test/map-panel.test.js checks it).
+# ores, by material
+azuriteore.webp
+basaltore.webp
+bauxiteore.webp
+dolomiterock.webp
+erythriteore.webp
+jasmiumore.webp
+magnetiteore.webp
+rhyoliteore.webp
+stravidiumore.webp
+titaniumore.webp
+# scrap, plants, flour sand
+scrapmetalwreckage.webp
+fuelcellwreckage.webp
+PrimroseField.png
+plantfiber.webp
+resourcesaguarorawr.webp
+floursand.webp
+# spice
+spicefieldlarge.webp
+# points of interest, ships
+ecolab.webp
+cave.webp
+dungeon.webp
+sietch.webp
+shipwreck.webp
+explorationpointofinterest.webp
+# trade and travel
+tradingpost.webp
+taxiservice.webp
+# enemy bases
+enemycamp.webp
+enemyoutpost.webp
+enemylaboroutpost.webp
+atreidesfortress.webp
+harkonnenfortress.webp
+# trainers
+trainerbenegesserit.webp
+trainermentat.webp
+trainerplanetologist.webp
+trainerswordmaster.webp
+trainertrooper.webp
+# House representatives
+houserepresentativeargosaz.webp
+houserepresentativedyvetz.webp
+houserepresentativeecaz.webp
+houserepresentativehagal.webp
+houserepresentativehurata.webp
+houserepresentativeimota.webp
+houserepresentativekenola.webp
+houserepresentativelindaren.webp
+houserepresentativemaros.webp
+houserepresentativemikarrol.webp
+houserepresentativemoritani.webp
+houserepresentativenovebruns.webp
+houserepresentativerichese.webp
+houserepresentativesor.webp
+houserepresentativetaligari.webp
+houserepresentativethorvald.webp
+houserepresentativevernius.webp
+houserepresentativewayku.webp
+houserepresentativewydras.webp
+# game map-marker textures (extracted from the game, drawn on a ring in the Console's style); not in a Console install,
+# so they come from a separate stage folder and are copied by hand next to the others
+mapsandworm.webp
+mapsandstorm.webp
+hazard_quicksand.webp
+hazard_drumsand.webp
+hazard_radiation.webp
+smallshipwreck.webp
+# staged for kinds whose subtype names them; the page uses one only when a place's subtype matches
+spicefields.webp
+seismicprobe.webp
+objective.webp
+encounter.webp
+intel.webp
+lore.webp
+respawnbeacon.webp
+vendor.webp

@@ -29,6 +29,7 @@ Privacy is built in, not filtered at the last moment:
 1. **Create a Console API key** with `maps:read` and `realtime:read`, and **not** `players:read`. Put the key (one line, starting `dak_`) in a file readable only by the service user.
 2. **Copy the pictures** from your Console install (the game's art is not stored in this repository):
    `scripts/sync-map-assets.sh <console>/web/public/images/maps /var/lib/mentat-map/assets`
+   (Only the icons the page draws, staged with checksums: `scripts/sync-map-assets.sh --icons <console>/web/public/images/maps <stage-dir>`.)
 3. **Configure** `/etc/mentat-map.env` (see the table), install `systemd/mentat-map.service`, and start it.
 4. **Publish it** on its own hostname through the Cloudflare Tunnel (see the deploy runbook below; the tunnel runs on the Proxmox host, so the service listens on the VM's LAN address). Set `MENTAT_MAP_CLIENT_IP_HEADER=cf-connecting-ip` so the per-address limit sees visitors, not the tunnel. The game host itself is **not** exposed to the internet.
 5. **Light up the home-page card:** set the `MNEMONIC_MAP_URL` repository variable of `mentat-link` to the map's https address. Until then the card says "Coming soon" and is not a link.
@@ -182,7 +183,29 @@ The fake Console moves worms, storms and NPCs, cycles spice fields through bubbl
 
 The canvas covers the whole window, but the bars, the Atlas panel and the dock sit over it, so the camera works on the **free area** (the window minus those). The map is fitted to, and centred in, the free area; a resize refits it until the visitor has moved it, and a shared link (`#map=...&x=...&y=...&z=...`) restores exactly the view it was made with. The maps are square, so on a wide screen the chart has even margins left and right; the zoom card sits in the left one and the Chronicle (folded to one line, click to open) is anchored bottom right.
 
-At 900 px wide and below the panels become sheets above one opaque dock (timeline on top, Atlas and Chronicle buttons beneath). The Atlas opens as a peek (about a third of the screen) with a handle, a close button and a swipe or tap to expand; the Chronicle and the dossier open as sheets too, and the map centre moves to what the open sheet leaves visible. Nothing is set below 12 px, and every control on a phone is at least 44 px. The page asks for no storage beyond the skin, the saved filter sets, whether the Chronicle is open, and whether the first-visit hint has been shown.
+At 900 px wide and below the panels become sheets above one opaque dock (timeline on top, Atlas and Chronicle buttons beneath). The Atlas opens as a peek (about a third of the screen) with a handle, a close button and a swipe or tap to expand; the Chronicle and the dossier open as sheets too, and the map centre moves to what the open sheet leaves visible. Nothing is set below 12 px, and every control on a phone is at least 44 px. The page asks for no storage beyond the skin, the filters and saved filter sets (per map), whether the Chronicle is open, and whether the first-visit hint has been shown.
+
+### The left panel (Atlas)
+
+The Atlas follows the layout of the single-player reference map's panel, with everything that writes to a game left out.
+
+1. **Find a known place.** While you type, the map shows the matches only. The list is nearest first (from your origin or the centre of the view); a match whose kind is switched off comes last, marked "(off)", and a click switches the kind on and flies there. Up to 40 rows, then "+N more". Enter goes to the nearest match, Enter again to the next.
+2. **Show all / Hide all** turn every listed kind and live layer on or off. The display options stay as they are.
+3. **Live layers**: Creatures (Sandworms) and Weather (Sandstorms, with a "Show storm area" switch), each with a live count. Vehicles, people, treasure and player bases are not published in the beta and have no row. Fallen ships have no row until the feed carries them; their picture is already mapped.
+4. **Kinds**, in groups with a chevron, a colour dot, a count and one group switch (half on when only some kinds are on; a click on a half-on switch turns them all on): Points of interest, Spice, Resources, Objectives, Enemy bases, Representatives, Trainers, Trade & travel, Hazards, Other. A group with no places is left out, except Spice and Resources, which are always listed. One row per kind, alphabetical, with its picture, a switch and a count. A partial count reads "2 of 5 shown", so the second number is always named. Resources lists every ore by material, scrap, plants and flour sand; until the resource feed exists each says "none discovered this cycle", greyed, instead of a zero. Spice has "Active blows", "Bubbling / erupting" and "Idle spice fields"; the idle pool is off to start with.
+5. **Map display** (terrain picture, sector grid, ice shelf, trails, seismic rings, labels, highlight on hover; resource density is listed but waits for the resource feed) and **Saved filters** (named sets, one may be the default for the map).
+6. **Memory.** The state is kept in the browser per map. The page link carries it too, as the difference from the default view: `f=d` (the default view) or `f=c` with `hide=` (kinds off), `show=` (idle spice switched on) and `opt=` (display options changed). A shared link shows the same view; it carries nothing about a person. A map opens with, in this order: the page link, the map's default saved filter, what this browser remembered, the default view.
+7. **Small screens.** At 900 px wide and below the panel is the bottom sheet described above; on a wide screen the tab on its right edge folds it away.
+
+Storms are drawn flat: a translucent disc of the radius the server publishes (`MENTAT_MAP_STORM_RADIUS_UU`), with a dashed edge. The game reports no real storm shape, and the animated cloud of the reference map is not drawn.
+
+**Pictures.** The page draws the game's own map-marker pictures where the assets folder has them and a coloured dot where it does not, so the map works with none. `scripts/map-icons.txt` lists the files it uses. To stage just those, with a checksum list, ready to copy to the service:
+
+```
+scripts/sync-map-assets.sh --icons <console>/web/public/images/maps /tmp/kynes-icons [<folder-of-game-textures>]
+```
+
+Pictures are never committed here. Sandworms, storms, the three hazard zones (quicksand, drumsand, radiation) and fallen ships use the game's own map-marker textures. A Console install does not carry them, so each operator extracts them from their own game files (the texture names are `T_UI_IconMapMarkerSandworm_D`, `...Sandstorm_D`, `...EnvQuicksandHatching_D`, `...EnvDrumsandHatching_D`, `...EnvRadiation_D` and `...SalvageShip_D`), scales each to 80 x 80, draws it on a ring in the Console icons' style and saves it as a lossless WebP under the names in `scripts/map-icons.txt` (`mapsandworm`, `mapsandstorm`, `hazard_quicksand`, `hazard_drumsand`, `hazard_radiation`, `smallshipwreck`). Put them in one folder and pass it as the third argument of `--icons`. A few more (spice field, seismic probe, objective, encounter, intel, lore, respawn, vendor) are listed for places whose subtype is named like them. Without a file the page draws a dot or its own glyph. Fire and poison hazards, banks, control points, checkpoints, loot containers, the tax collector and six House representatives have no game picture and keep a dot.
 
 ## Where each kind of place comes from (design; not built yet)
 

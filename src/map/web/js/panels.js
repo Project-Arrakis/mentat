@@ -1,7 +1,9 @@
 // panels.js -- the DOM around the table: Atlas, Dossier, Chronicle, Prescience.
 // Everything from the server is placed with textContent, never as markup.
 
-import { CATEGORIES, GROUP_ORDER, iconFor, matchesQuery } from "./names.js";
+import { CATEGORIES, iconFor, iconForKind } from "./names.js";
+import { DEFAULT_OFF } from "./kinds.js";
+import { allKinds, buildTree, hideAll, loadRemembered, loadSets, openingState, rankResults, saveRemembered, saveSets, shownText, shownTitle, showAll, stateOfSet, switchState, toggleKeys, turnOn, withSet, withoutSet } from "./filters.js";
 import { compassWord, sectorForWorldPoint } from "./place.js";
 import { breachLabel } from "./breach.js";
 
@@ -37,19 +39,13 @@ export function ago(ms) {
 }
 const clock = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
 
-const CHIPS = [
-  ["Testing Stations", ["station"]], ["Caves", ["cave"]], ["Spice", ["spice", "spice_active", "flour"]], ["Ore", ["ore"]],
-  ["Sietches", ["sietch"]], ["Shipwrecks", ["wreck"]], ["Trainers", ["trainer"]], ["Enemy camps", ["enemy"]],
-  ["Fortresses", ["fortress"]], ["Worms", ["worm", "breach"]], ["Storms", ["storm", "coriolis"]]
-];
 const DESTINATIONS = new Set(Object.entries(CATEGORIES).filter(([, c]) => c.landmark && !c.live).map(([k]) => k));
-const NESTED = new Set(["ore", "npc", "poi", "enemy", "hazard", "trainer", "house", "vehicle"]);
+const RESULT_CAP = 40;
+const DEFAULT_OPEN = ["live", "creatures", "weather", "spice"];
 
 export function createPanels(app) {
   const { store, view, cam } = app;
   const s = store.s;
-  let chipSets = new Map();
-  let origin = null; // { x, y } mirrored from view.origin for distance sorting
 
   const def = () => s.mapDef;
   function where(item, x, y) {
@@ -83,41 +79,68 @@ export function createPanels(app) {
     return out;
   }
 
-  function refreshChips() {
-    const counts = new Map();
-    for (const c of candidates()) counts.set(c.item.cat, (counts.get(c.item.cat) || 0) + 1);
-    const box = $("chips");
-    box.replaceChildren(...CHIPS.map(([label, cats]) => {
-      const n = cats.reduce((a, c) => a + (counts.get(c) || 0), 0);
-      const on = view.focus && cats.every((c) => view.focus.has(c)) && view.focus.size === cats.length;
-      return h("button", { type: "button", class: "chip", "aria-pressed": on ? "true" : "false", disabled: n === 0 && !on, onclick: () => toggleFocus(cats) }, label, h("b", {}, n));
-    }));
+  const storage = (() => { try { return window.localStorage; } catch { return null; } })();
+  const mapKey = () => s.mapKey;
+  const avail = () => new Set(Object.keys(s.config?.icons || {}));
+  let tree = buildTree({});
+  let treeSig = "";
+  let pickedSet = "";
+
+  // What changed in the filters: draw again, remember it for this map, and put it in the page link.
+  function changed({ rebuild = true } = {}) {
+    saveRemembered(storage, mapKey(), { off: view.off, opts: view.layers }, view.open);
+    app.filtersChanged();
+    if (rebuild) { refreshLayers(true); refreshResults(); }
+  }
+  function setState(state) {
+    view.off = new Set(state.off);
+    Object.assign(view.layers, state.opts);
+    view.hoverKind = null;
+    changed();
+    refreshSets();
   }
 
-  function toggleFocus(cats) {
-    const same = view.focus && cats.length === view.focus.size && cats.every((c) => view.focus.has(c));
-    view.focus = same ? null : new Set(cats);
-    if (view.focus) for (const c of cats) view.layers.cats[c] = true; // finding something shows it
-    app.invalidate();
-    refreshChips(); refreshResults(); refreshLayers();
-    $("clear-focus").hidden = !view.focus;
+  // The state a map opens with: the page link (first load only), its default saved filter, what this browser remembered, else the default view.
+  function openMap(key, link) {
+    const opening = openingState({ link, sets: loadSets(storage, key), remembered: loadRemembered(storage, key) });
+    view.off = new Set(opening.state.off);
+    Object.assign(view.layers, opening.state.opts);
+    const remembered = loadRemembered(storage, key);
+    view.open = new Set(remembered?.open || DEFAULT_OPEN);
+    view.hoverKind = null;
+    pickedSet = "";
+    treeSig = "";
+    syncFolds();
+    if (opening.from === "link") saveRemembered(storage, key, { off: view.off, opts: view.layers }, view.open);
   }
 
+  // ---- search results -----------------------------------------------------------------
+  const GO = "data-go";
   function refreshResults() {
     const ref = refPoint();
-    const searching = Boolean(view.focus) || view.tokens.length > 0;
-    let pool = candidates().filter(({ item }) => (view.focus ? view.focus.has(item.cat) : true) && (view.tokens.length ? matchesQuery(item, view.tokens) : true));
-    if (!searching) pool = pool.filter(({ item }) => DESTINATIONS.has(item.cat) || item.cat === "spice_active" || item.cat === "worm");
-    pool.forEach((c) => { c.d = Math.hypot(c.x - ref.x, c.y - ref.y); });
-    pool.sort((a, b) => a.d - b.d);
-    $("results-title").textContent = `${searching ? `${pool.length} found` : "Destinations"} · nearest to ${view.origin ? "your origin" : "the centre of your view"}`;
-    const rows = pool.slice(0, 80).map((c) => h("li", {}, h("button", { type: "button", title: `${c.item.title}, ${c.item.kind}, ${where(c.item, c.x, c.y)}`, onclick: () => app.selectItem(c.item, { fly: true }) },
-      iconEl(c.item),
-      h("span", { class: "txt" }, h("span", { class: "t" }, c.item.title), h("span", { class: "s" }, `${c.item.kind} · ${whereShort(c.item, c.x, c.y)}`)),
-      h("span", { class: "d" }, `${fmtDist(c.d)} ${bearing(c.x - ref.x, c.y - ref.y)}`))));
-    if (pool.length > 80) rows.push(h("li", { class: "more" }, `+${pool.length - 80} more. Zoom in or narrow the search.`));
-    if (!pool.length) rows.push(h("li", { class: "more" }, searching ? "Nothing matches. The server may not have recorded it yet." : "No destinations recorded for this map yet."));
-    $("results").replaceChildren(...rows);
+    const searching = view.tokens.length > 0;
+    const list = $("results");
+    $("search-note").hidden = !searching;
+    list.hidden = !searching;
+    if (!searching) { list.replaceChildren(); updateFade(); return; }
+    const r = rankResults({ cands: candidates(), ref, tokens: view.tokens, off: view.off, cap: RESULT_CAP });
+    $("search-note-text").textContent = r.total ? `The map shows the ${r.total} match${r.total === 1 ? "" : "es"} only` : "The map shows matches only";
+    const rows = [];
+    if (r.total && r.offCount) rows.push(h("li", { class: "more" }, r.offCount === r.total ? `All ${r.offCount} are off` : `${r.offCount} of ${r.total} are off`));
+    for (const c of r.rows) {
+      const item = c.item;
+      const go = () => {
+        if (!c.on) { view.off = turnOn(view.off, item.kk); changed(); }
+        app.selectItem(item, { fly: true });
+      };
+      rows.push(h("li", { class: c.on ? "" : "off" }, h("button", { type: "button", [GO]: "1", title: c.on ? `${item.title}, ${item.kind}, ${where(item, c.x, c.y)}` : "Click to switch its kind on and go there", onclick: go },
+        iconEl(item),
+        h("span", { class: "txt" }, h("span", { class: "t" }, `${item.title}${c.on ? "" : " (off)"}`), h("span", { class: "s" }, `${item.kind} · ${whereShort(item, c.x, c.y)}`)),
+        h("span", { class: "d" }, `${fmtDist(c.d)} ${bearing(c.x - ref.x, c.y - ref.y)}`))));
+    }
+    if (r.more) rows.push(h("li", { class: "more" }, `+${r.more} more. Narrow the search.`));
+    if (!r.total) rows.push(h("li", { class: "more" }, "Nothing matches. The server may not have recorded it yet."));
+    list.replaceChildren(...rows);
     updateFade();
   }
 
@@ -129,59 +152,149 @@ export function createPanels(app) {
   $("results").addEventListener("scroll", updateFade, { passive: true });
   if (typeof ResizeObserver === "function") new ResizeObserver(updateFade).observe($("results"));
 
-  // ---- layers & saved sets ------------------------------------------------------------
-  function refreshLayers() {
-    const counts = new Map();
-    const subs = new Map();
-    for (const { item } of candidates()) {
-      counts.set(item.cat, (counts.get(item.cat) || 0) + 1);
-      if (item.sub) { const m = subs.get(item.cat) || subs.set(item.cat, new Map()).get(item.cat); m.set(item.sub, { title: item.title, n: (m.get(item.sub)?.n || 0) + 1 }); }
-    }
-    const L = view.layers;
-    const body = [];
-    for (const group of GROUP_ORDER) {
-      const cats = Object.entries(CATEGORIES).filter(([, c]) => c.group === group);
-      const shown = cats.filter(([k, c]) => counts.get(k) || c.live);
-      if (!shown.length) continue;
-      body.push(h("div", { class: "grp" }, group));
-      for (const [k, c] of shown) {
-        body.push(h("label", {}, h("input", { type: "checkbox", checked: L.cats[k] !== false, onchange: (e) => { L.cats[k] = e.target.checked; app.invalidate(); } }), c.label, h("span", { class: "n" }, counts.get(k) || 0)));
-        const m = subs.get(k);
-        if (NESTED.has(k) && m && m.size > 1 && m.size <= 24) {
-          for (const [sk, v] of [...m].sort((a, b) => b[1].n - a[1].n)) {
-            body.push(h("label", { class: "sub" }, h("input", { type: "checkbox", checked: L.subs[k]?.[sk] !== false, onchange: (e) => { (L.subs[k] ||= {})[sk] = e.target.checked; app.invalidate(); } }), v.title, h("span", { class: "n" }, v.n)));
-          }
-        }
-      }
-    }
-    body.push(h("div", { class: "grp" }, "Overlays"));
-    const opt = (key, text) => h("label", {}, h("input", { type: "checkbox", checked: L[key] !== false, onchange: (e) => { L[key] = e.target.checked; app.invalidate(); } }), text);
-    if (def()?.grid) body.push(opt("grid", "Sector grid"));
-    if (def()?.overlays?.iceShelf) body.push(opt("iceShelf", "Ice shelf"));
-    body.push(opt("trails", "Trails"), opt("rings", "Seismic rings"), opt("labels", "Labels"));
-    $("layers").replaceChildren(...body);
-    refreshSets();
+  // ---- the filter tree --------------------------------------------------------------------
+  function kindIcon(kk, sample, color) {
+    const key = iconForKind(kk, sample, avail());
+    const el = h("span", { class: `ico${key ? "" : " dot"}`, "aria-hidden": "true" });
+    if (key) el.style.backgroundImage = `url(/assets/${s.config.icons[key]})`;
+    else el.style.setProperty("--dot", color || "#9aa4b2");
+    return el;
   }
 
-  const SETS_KEY = "arrakisSurvey.sets";
-  const loadSets = () => { try { return JSON.parse(localStorage.getItem(SETS_KEY)) || { list: [], def: null }; } catch { return { list: [], def: null }; } };
-  const saveSets = (v) => { try { localStorage.setItem(SETS_KEY, JSON.stringify(v)); } catch { /* storage blocked */ } };
-  function applySet(set) { view.layers.cats = { ...set.cats }; view.layers.subs = JSON.parse(JSON.stringify(set.subs || {})); app.invalidate(); refreshLayers(); }
-  function refreshSets() {
-    const data = loadSets();
-    const name = h("input", { type: "text", placeholder: "Name this view…", maxlength: "30", "aria-label": "Name for saved filter set" });
-    const save = h("button", { type: "button", class: "btn", onclick: () => {
-      const n = name.value.trim().slice(0, 30); if (!n) return;
-      data.list = data.list.filter((x) => x.name !== n).concat({ name: n, cats: { ...view.layers.cats }, subs: JSON.parse(JSON.stringify(view.layers.subs)) }).slice(-12);
-      saveSets(data); refreshSets();
-    } }, "Save");
-    const chips = data.list.map((set) => h("span", {},
-      h("button", { type: "button", class: "chip", onclick: () => applySet(set) }, set.name),
-      h("button", { type: "button", class: "link", title: "Use at start", "aria-label": `Use ${set.name} at start`, onclick: () => { data.def = data.def === set.name ? null : set.name; saveSets(data); refreshSets(); } }, data.def === set.name ? "★" : "☆"),
-      h("button", { type: "button", class: "link", "aria-label": `Delete ${set.name}`, onclick: () => { data.list = data.list.filter((x) => x.name !== set.name); if (data.def === set.name) data.def = null; saveSets(data); refreshSets(); } }, "×")));
-    $("sets").replaceChildren(name, save, ...chips);
+  function toggleFold(key) {
+    if (view.open.has(key)) view.open.delete(key); else view.open.add(key);
+    changed({ rebuild: false });
+    refreshLayers(true);
   }
-  function applyDefaultSet() { const d = loadSets(); const set = d.list.find((x) => x.name === d.def); if (set) applySet(set); }
+  const chev = (key, label) => h("button", { type: "button", class: "chev-btn", "aria-expanded": view.open.has(key) ? "true" : "false", "aria-label": `${view.open.has(key) ? "Collapse" : "Expand"} ${label}`, onclick: () => toggleFold(key) }, h("i", { "aria-hidden": "true" }));
+
+  // One switch for a set of kinds. Half on when some are off; a click on a half-on switch turns them all on.
+  function groupSwitch(keys, label) {
+    const st = switchState(keys, view.off);
+    const cb = h("input", { type: "checkbox", class: "tsw", "aria-label": label, checked: st !== "off" });
+    cb.indeterminate = st === "mixed";
+    cb.addEventListener("change", () => { view.off = toggleKeys(keys, view.off); changed(); });
+    return cb;
+  }
+
+  function kindRow(row, { emptyWords, color, live }) {
+    const cb = h("input", { type: "checkbox", class: "tsw", checked: !view.off.has(row.key), onchange: (e) => { if (e.target.checked) view.off.delete(row.key); else view.off.add(row.key); changed(); } });
+    const empty = row.n === 0;
+    const count = live ? String(row.n) : shownText(row.v, row.n, emptyWords);
+    const title = live ? (row.n ? shownTitle(row.v, row.n) : "None reported right now") : shownTitle(row.v, row.n, emptyWords);
+    const label = h("label", { class: `sub${empty ? " empty" : ""}`, title: row.title || title },
+      kindIcon(row.key, row.sample, color),
+      h("span", { class: "name" }, row.label),
+      h("span", { class: "n", title }, count),
+      cb);
+    label.addEventListener("pointerenter", () => { if (view.layers.hover) { view.hoverKind = row.key; app.invalidate(); } });
+    label.addEventListener("pointerleave", () => { if (view.hoverKind) { view.hoverKind = null; app.invalidate(); } });
+    return label;
+  }
+
+  function prefRow(key, text, title) {
+    return h("label", { class: "sub pref", title }, h("span", { class: "name" }, text), h("input", { type: "checkbox", class: "tsw", checked: view.layers[key] !== false, onchange: (e) => { view.layers[key] = e.target.checked; changed({ rebuild: false }); } }));
+  }
+
+  function refreshLayers(force = false) {
+    tree = buildTree({ items: s.items, live: [...s.live.values()], off: view.off });
+    const sig = JSON.stringify([tree.groups.map((g) => [g.key, g.n, g.v, g.rows.map((r) => [r.key, r.n, r.v])]), tree.live.map((l) => l.rows.map((r) => [r.n, r.v])), [...view.off].sort(), [...view.open].sort(), view.layers.stormArea, Object.keys(s.config?.icons || {}).length]);
+    if (!force && sig === treeSig) { refreshFcount(); return; }
+    treeSig = sig;
+    const host = $("layers");
+    // Keep the scroll place and the focused control across the rebuild.
+    const body = [];
+
+    // Live layers: Creatures and Weather, with a live count per row.
+    const liveKeys = tree.live.flatMap((l) => l.rows.map((r) => r.key));
+    const liveOpen = view.open.has("live");
+    const liveGrp = h("div", { class: "grp" }, h("div", { class: "head" }, chev("live", "Live layers"), h("span", { class: "name" }, "Live layers"), h("span", { class: "livedot", "aria-hidden": "true" }), groupSwitch(liveKeys, "Live layers")));
+    if (liveOpen) {
+      const items = h("div", { class: "items" });
+      for (const layer of tree.live) {
+        const keys = layer.rows.map((r) => r.key);
+        const open = view.open.has(layer.key);
+        const sub = h("div", { class: "lgroup" }, h("div", { class: "head sub-head" }, chev(layer.key, layer.label), h("span", { class: "name" }, layer.label), groupSwitch(keys, layer.label)));
+        if (open) {
+          const rows = h("div", { class: "items" }, layer.rows.map((r) => kindRow(r, { live: true })));
+          if (layer.key === "weather") rows.append(prefRow("stormArea", "Show storm area", "Draws the area a storm covers, flat, from the storm radius the server publishes. The game does not report a storm's real shape."));
+          sub.append(rows);
+        }
+        items.append(sub);
+      }
+      liveGrp.append(items);
+    }
+    body.push(liveGrp);
+
+    // The category tree.
+    for (const g of tree.groups) {
+      const keys = g.rows.map((r) => r.key);
+      const open = view.open.has(g.key);
+      const count = shownText(g.v, g.n, g.key === "resource" ? "none yet" : "none");
+      const head = h("div", { class: "head" }, g.rows.length > 1 ? chev(g.key, g.label) : h("span", { class: "chev-none" }), h("span", { class: "dot", style: null }), h("span", { class: "name", title: g.label }, g.label), h("span", { class: "n", title: shownTitle(g.v, g.n, g.emptyWords) }, count), groupSwitch(keys, g.label));
+      head.querySelector(".dot").style.setProperty("--dot", g.color);
+      const grp = h("div", { class: "grp" }, head);
+      if (open && g.rows.length > 1) grp.append(h("div", { class: "items" }, g.rows.map((r) => kindRow(r, { emptyWords: g.emptyWords, color: g.color }))));
+      body.push(grp);
+    }
+    const scroller = host.closest("#filters");
+    const top = scroller ? scroller.scrollTop : 0;
+    host.replaceChildren(...body);
+    if (scroller) scroller.scrollTop = top;
+    refreshDisplay();
+    refreshFcount();
+  }
+
+  function refreshFcount() {
+    const keys = allKinds(tree);
+    const n = keys.filter((k) => view.off.has(k)).length;
+    const isDefault = keys.filter((k) => view.off.has(k)).length === DEFAULT_OFF.length && DEFAULT_OFF.every((k) => view.off.has(k));
+    $("fcount").textContent = isDefault ? "Default view" : n ? `${n} off` : "All on";
+    $("fcount").title = isDefault ? "Idle spice fields are off to start with; the live and active ones are on" : "Press Show all to see every kind";
+  }
+
+  // ---- Map display ------------------------------------------------------------------------
+  function refreshDisplay() {
+    const rows = [];
+    const opt = (key, text, title) => h("label", { title }, h("span", { class: "name" }, text), h("input", { type: "checkbox", class: "tsw", checked: view.layers[key] !== false, onchange: (e) => { view.layers[key] = e.target.checked; changed({ rebuild: false }); } }));
+    rows.push(opt("picture", "Terrain picture", "The map's picture. Off draws the places on a plain chart."));
+    if (def()?.grid) rows.push(opt("grid", "Sector grid", "The lettered sector grid of the Deep Desert."));
+    if (def()?.overlays?.iceShelf) rows.push(opt("iceShelf", "Ice shelf", "The ice shelf picture over the polar map."));
+    rows.push(opt("trails", "Trails", "The paths worms and storms have taken."), opt("rings", "Seismic rings", "The rings around a worm."), opt("labels", "Labels", "Names beside the markers."));
+    rows.push(h("label", { title: "Pointing at a row in the list rings its markers on the map and dims the rest.", class: "pref" }, h("span", { class: "name" }, "Highlight on hover"), h("input", { type: "checkbox", class: "tsw", checked: Boolean(view.layers.hover), onchange: (e) => { view.layers.hover = e.target.checked; if (!e.target.checked) view.hoverKind = null; changed({ rebuild: false }); app.invalidate(); } })));
+    rows.push(h("label", { class: "disabled", title: "Needs the resource feed (not published yet)" }, h("span", { class: "name" }, "Resource density", h("span", { class: "sub-note" }, "arrives with the resource feed")), h("input", { type: "checkbox", class: "tsw", disabled: true, "aria-label": "Resource density (not available yet)" })));
+    $("display").replaceChildren(...rows);
+  }
+
+  // ---- Saved filters ---------------------------------------------------------------------------
+  function refreshSets() {
+    const data = loadSets(storage, mapKey());
+    const pick = h("select", { "aria-label": "Saved filters", onchange: (e) => { pickedSet = e.target.value; const set = data.list.find((x) => x.name === pickedSet); if (set) setState(stateOfSet(set)); else refreshSets(); } },
+      h("option", { value: "" }, data.list.length ? "Saved filters" : "No saved filters yet"),
+      ...data.list.map((x) => h("option", { value: x.name, selected: x.name === pickedSet }, x.name + (data.def === x.name ? " (default)" : ""))));
+    const name = h("input", { type: "text", placeholder: "Name this filter", maxlength: "30", "aria-label": "Name for the filter", autocomplete: "off", spellcheck: "false" });
+    const nameRow = h("div", { class: "namerow", hidden: true }, name,
+      h("button", { type: "button", class: "btn", onclick: () => { const n = name.value.trim().slice(0, 30); if (!n) return; saveSets(storage, mapKey(), withSet(data, n, { off: view.off, opts: view.layers })); pickedSet = n; refreshSets(); } }, "Save"),
+      h("button", { type: "button", class: "btn", onclick: () => { nameRow.hidden = true; } }, "Cancel"));
+    const saveBtn = h("button", { type: "button", class: "btn", onclick: () => { nameRow.hidden = false; name.focus(); } }, "Save as…");
+    const del = h("button", { type: "button", class: "btn", disabled: !pickedSet, title: pickedSet ? `Delete ${pickedSet}` : "Pick a saved filter first", onclick: () => { saveSets(storage, mapKey(), withoutSet(data, pickedSet)); pickedSet = ""; refreshSets(); } }, "Delete");
+    const def = h("input", { type: "checkbox", class: "tsw", disabled: !pickedSet, checked: Boolean(pickedSet) && data.def === pickedSet, "aria-label": "Default for this map", onchange: (e) => { saveSets(storage, mapKey(), { list: data.list, def: e.target.checked ? pickedSet : null }); refreshSets(); } });
+    $("sets").replaceChildren(h("div", { class: "setsrow" }, pick, saveBtn, del), nameRow,
+      h("label", { class: "setsdef", title: pickedSet ? "This map opens with the picked filter" : "Pick a saved filter first" }, h("span", { class: "name" }, "Default for this map"), def),
+      h("p", { class: "note" }, "Kept in this browser, for this map only."));
+  }
+
+  $("show-all").addEventListener("click", () => { view.off = showAll(view.off, tree); changed(); });
+  $("hide-all").addEventListener("click", () => { view.off = hideAll(view.off, tree); changed(); });
+  let syncing = false;
+  function syncFolds() {
+    syncing = true;
+    for (const f of document.querySelectorAll("#filters details.fold")) f.open = view.open.has(f.dataset.fold);
+    syncing = false;
+  }
+  for (const f of document.querySelectorAll("#filters details.fold")) {
+    f.addEventListener("toggle", () => { if (syncing) return; if (f.open) view.open.add(f.dataset.fold); else view.open.delete(f.dataset.fold); changed({ rebuild: false }); });
+  }
 
   // ---- dossier ---------------------------------------------------------------------------
   let dossierTimer = null;
@@ -332,7 +445,8 @@ export function createPanels(app) {
     el.title = st.connected ? "Positions are read from the running game servers." : "Fixed places are still shown from the last record.";
   }
 
-  function refreshAll() { refreshChips(); refreshResults(); refreshLayers(); refreshChronicle(false); refreshDock(); refreshStatus(); }
 
-  return { updateFade, refreshAll, refreshChips, refreshResults, refreshLayers, refreshChronicle, refreshDock, refreshStatus, showDossier, applyDefaultSet, setLive, toggleFocus, clearFocus() { view.focus = null; $("clear-focus").hidden = true; refreshChips(); refreshResults(); app.invalidate(); } };
+  function refreshAll() { refreshResults(); refreshLayers(); refreshChronicle(false); refreshDock(); refreshStatus(); }
+
+  return { updateFade, refreshAll, refreshResults, refreshLayers, refreshChronicle, refreshDock, refreshStatus, showDossier, setLive, openMap, resultButtons: () => [...document.querySelectorAll(`#results button[${GO}]`)] };
 }

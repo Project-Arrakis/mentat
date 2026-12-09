@@ -6,6 +6,8 @@ import { createRenderer } from "./render.js";
 import { createPanels, fmtDist, h } from "./panels.js";
 import { tokensOf } from "./names.js";
 import { sectorForWorldPoint } from "./place.js";
+import { OPT_DEFAULTS, decodeFilters, encodeFilters } from "./filters.js";
+import { DEFAULT_OFF } from "./kinds.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("table");
@@ -18,8 +20,8 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage
 const PHONE = matchMedia("(max-width: 900px)");
 const view = {
   skin: lsGet("arrakisSurvey.skin") === "thumper" ? "thumper" : "survey",
-  layers: { cats: { npc: false, civilian: false, vehicle: false, player: false }, subs: {}, grid: true, trails: true, rings: true, labels: true, iceShelf: true },
-  mine: [], focus: null, tokens: [], query: "", selectedUid: null, hoverUid: null, followUid: null, origin: null,
+  layers: { ...OPT_DEFAULTS }, off: new Set(DEFAULT_OFF), open: new Set(["live", "creatures", "weather", "spice"]), hoverKind: null,
+  mine: [], tokens: [], query: "", selectedUid: null, hoverUid: null, followUid: null, origin: null,
   reduced: motion.matches, selectedWorld: null, selectedItem: null
 };
 motion.addEventListener?.("change", () => { view.reduced = motion.matches; dirty = true; });
@@ -28,11 +30,14 @@ let dirty = true;
 let panels = null;
 let renderer = null;
 let pendingSel = null;
+let pendingFilters = null;
 let toastTimer = null;
 
 const app = {
   store, view, cam,
   invalidate() { dirty = true; },
+  // The filters changed: draw again and put them in the page link.
+  filtersChanged() { dirty = true; scheduleHash(); },
   toast(text) {
     const el = $("toast"); el.textContent = text; el.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 2800);
@@ -69,7 +74,7 @@ const app = {
 // ---- hash state ---------------------------------------------------------------------
 function readHash() {
   const p = new URLSearchParams(location.hash.replace(/^#/, ""));
-  return { map: p.get("map"), x: Number(p.get("x")), y: Number(p.get("y")), z: Number(p.get("z")), sel: p.get("sel"), skin: p.get("skin"), q: p.get("q") };
+  return { map: p.get("map"), x: Number(p.get("x")), y: Number(p.get("y")), z: Number(p.get("z")), sel: p.get("sel"), skin: p.get("skin"), q: p.get("q"), filters: decodeFilters((k) => p.get(k)) };
 }
 let hashTimer = null;
 function writeHash() {
@@ -80,6 +85,8 @@ function writeHash() {
   if (view.selectedUid && !view.selectedUid.startsWith("l:")) p.set("sel", view.selectedUid);
   if (view.skin !== "survey") p.set("skin", view.skin);
   if (view.query) p.set("q", view.query);
+  // The filter state: which kinds are off and which display options changed. Nothing about a person.
+  for (const [k, v] of Object.entries(encodeFilters({ off: view.off, opts: view.layers }))) p.set(k, v);
   history.replaceState(null, "", `#${p}`);
 }
 const scheduleHash = () => { clearTimeout(hashTimer); hashTimer = setTimeout(writeHash, 500); };
@@ -108,6 +115,8 @@ async function switchMap(key, { keepView = false } = {}) {
     if (on) $("tabs").scrollLeft = Math.max(0, b.offsetLeft - 12);
   }
   view.selectedUid = null; view.followUid = null; panels?.showDossier(null);
+  // This map's own filters: the page link (first load only), its default saved filter, what this browser remembered.
+  panels.openMap(def.key, pendingFilters); pendingFilters = null;
   cam.setBounds(def.bounds);
   if (!keepView) cam.fit();
   const opening = store.openMap(def.key);
@@ -217,7 +226,6 @@ document.addEventListener("keydown", (e) => {
     if (!$("hint").hidden) hideHint();
     if (typing) { $("q").value = ""; setQuery(""); $("q").blur(); }
     else if (view.selectedUid) app.select(null);
-    else if (view.focus) panels.clearFocus();
     return;
   }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -248,13 +256,23 @@ document.addEventListener("keydown", (e) => {
 
 function setQuery(q) {
   $("q-clear").hidden = !$("q").value;
-  view.query = q.trim().slice(0, 60); view.tokens = tokensOf(view.query);
+  view.query = q.trim().slice(0, 60); view.tokens = tokensOf(view.query); jumpAt = -1;
   panels.refreshResults(); dirty = true; scheduleHash();
 }
 let qTimer = null;
 $("q").addEventListener("input", (e) => { $("q-clear").hidden = !e.target.value; clearTimeout(qTimer); qTimer = setTimeout(() => setQuery(e.target.value), 120); });
 $("q-clear").addEventListener("click", () => { $("q").value = ""; setQuery(""); $("q").focus(); });
-$("clear-focus").addEventListener("click", () => panels.clearFocus());
+$("search-clear").addEventListener("click", () => { $("q").value = ""; setQuery(""); $("q").focus(); });
+// Enter goes to the nearest match; Enter again to the next one (the list is nearest first, the switched-off kinds last).
+let jumpAt = -1;
+$("q").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !view.query) return;
+  const rows = panels.resultButtons();
+  if (!rows.length) return;
+  e.preventDefault();
+  jumpAt = (jumpAt + 1) % rows.length;
+  rows[jumpAt].click();
+});
 $("skin-survey").addEventListener("click", () => setSkin("survey"));
 $("skin-thumper").addEventListener("click", () => setSkin("thumper"));
 function openHelp() { hideHint(); $("help").showModal(); }
@@ -340,6 +358,17 @@ $("atlas-handle").addEventListener("click", () => { if (swiped) return; document
 if (typeof ResizeObserver === "function") { const ro = new ResizeObserver(syncSheetInset); for (const id of ["atlas", "chron", "dossier"]) ro.observe($(id)); }
 PHONE.addEventListener?.("change", () => { closeSheets(); if (renderer) resize(); });
 
+// ---- desktop: the side panel folds into its tab at the left edge ------------------------------------------------
+$("atlas-tab").addEventListener("click", () => {
+  const shut = !document.body.classList.contains("atlas-shut");
+  document.body.classList.toggle("atlas-shut", shut);
+  const tab = $("atlas-tab");
+  tab.setAttribute("aria-expanded", String(!shut));
+  const words = shut ? "Show the side panel" : "Hide the side panel";
+  tab.setAttribute("aria-label", words); tab.title = words;
+  if (renderer) resize();
+});
+
 // ---- HUD: scale bar + compass ---------------------------------------------------------------------------
 const NICE = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
 let lastScaleZoom = 0;
@@ -406,6 +435,8 @@ function freeInsets() {
   // On a phone the map is as wide as the screen, so the strip under it is free: the zoom card lives there.
   if (PHONE.matches) return { l: 6, t: top + 6, r: 6, b: bottom + 6 + $("hud").offsetHeight + 8 };
   const atlas = $("atlas").getBoundingClientRect();
+  // The side panel folds into its tab: the map takes the room.
+  if (document.body.classList.contains("atlas-shut")) return { l: 44, t: top + 12, r: 12, b: bottom + 12 };
   return { l: Math.round(atlas.right) + 12, t: top + 12, r: 12, b: bottom + 12 };
 }
 function resize() {
@@ -480,16 +511,15 @@ async function boot() {
   resize();
   const keep = Number.isFinite(hs.x) && Number.isFinite(hs.y) && Number.isFinite(hs.z) && hs.z > 0;
   if (keep) { cam.cx = hs.x; cam.cy = hs.y; cam.zoom = cam.fitZoom * hs.z; cam.zoom = Math.min(cam.maxZoom, Math.max(cam.minZoom, cam.zoom)); cam.fitted = false; }
-  pendingSel = hs.sel;
+  pendingSel = hs.sel; pendingFilters = hs.filters;
 
   store.on("static", () => {
-    panels.refreshChips(); panels.refreshResults(); panels.refreshLayers(); dirty = true;
+    panels.refreshResults(); panels.refreshLayers(); dirty = true;
     if (pendingSel && store.s.byUid.has(pendingSel)) { const item = store.s.byUid.get(pendingSel); pendingSel = null; app.selectItem(item); }
-    else if (pendingSel === null && !app.defaultApplied) { app.defaultApplied = true; panels.applyDefaultSet(); }
   });
   let liveTimer = null;
-  store.on("live", () => { dirty = true; if (!liveTimer) liveTimer = setTimeout(() => { liveTimer = null; panels.refreshChips(); panels.refreshResults(); }, 2500); });
-  store.on("status", () => { panels.refreshStatus(); panels.refreshChips(); dirty = true; });
+  store.on("live", () => { dirty = true; if (!liveTimer) liveTimer = setTimeout(() => { liveTimer = null; panels.refreshLayers(); panels.refreshResults(); }, 2500); });
+  store.on("status", () => { panels.refreshStatus(); dirty = true; });
   store.on("chron", (e) => panels.refreshChronicle(Boolean(e)));
   store.on("history", () => panels.refreshDock());
   store.on("bloom", (item) => { renderer.erupt(item.x, item.y, performance.now()); dirty = true; });
