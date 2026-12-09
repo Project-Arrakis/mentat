@@ -72,8 +72,22 @@ test("validateReleaseMetadata rejects changelogs without the release entry", asy
   try {
     await assert.rejects(
       () => validateReleaseMetadata({ rootDir }),
-      /CHANGELOG\.md must include a "## v1\.2\.3" entry/
+      /CHANGELOG\.md must include a "## \[1\.2\.3\] - YYYY-MM-DD" entry/
     );
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("validateReleaseMetadata accepts the dated heading of the release requirement", async () => {
+  const rootDir = await createReleaseTree({
+    version: "1.2.3",
+    changelog: "# Changelog\n\n## Unreleased\n\n## [1.2.3] - 2026-12-10\n\n- Release entry.\n"
+  });
+
+  try {
+    const result = await validateReleaseMetadata({ rootDir });
+    assert.equal(result.version, "1.2.3");
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

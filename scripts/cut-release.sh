@@ -70,10 +70,14 @@ parse_args() {
     usage
   fi
 
-  if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-    echo -e "${RED}Error: version must match vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease.${NC}"
+  # Requirement 34: vX.Y.Z (final), vX.Y.Z-beta.N or vX.Y.Z-rc.N; an alpha is never published
+  if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(beta|rc)\.[1-9][0-9]*)?$ ]]; then
+    echo -e "${RED}Error: version must match vMAJOR.MINOR.PATCH, vMAJOR.MINOR.PATCH-beta.N or vMAJOR.MINOR.PATCH-rc.N.${NC}"
     exit 1
   fi
+  # the manifests hold the target version only; the stage lives in the tag
+  CORE="${VERSION#v}"
+  CORE="${CORE%%-*}"
 }
 
 check_branch() {
@@ -126,12 +130,15 @@ run_gates() {
 
 verify_version_alignment() {
   echo -e "${YELLOW}[6/7] Verifying version alignment...${NC}"
-  RELEASE_VERSION="${VERSION#v}" npm run release:check
+  RELEASE_VERSION="${CORE}" npm run release:check
   echo -e "${GREEN}  Version alignment OK.${NC}"
+  echo -e "${YELLOW}      Pre-tag check (the tag check, on this commit, before any tag exists)...${NC}"
+  node scripts/release-check.js check --tag "$VERSION" --ref HEAD --pre-tag
+  echo -e "${GREEN}  Pre-tag check OK.${NC}"
 }
 
 check_release_notes() {
-  local notes_path="docs/releases/${VERSION}.md"
+  local notes_path="docs/releases/v${CORE}.md"
   if [[ ! -f "$notes_path" ]]; then
     echo -e "${RED}Error: release notes not found at $notes_path${NC}"
     exit 1

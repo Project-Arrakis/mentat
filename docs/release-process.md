@@ -11,13 +11,15 @@ changes or upstream pull requests unless explicitly requested.
 ## Release Standard
 
 - Use Semantic Versioning tags in the form `vMAJOR.MINOR.PATCH`.
-- Use release candidate tags in the form `vMAJOR.MINOR.PATCH-rc.N`.
+- Use release candidate tags in the form `vMAJOR.MINOR.PATCH-rc.N` (and `-beta.N` for a feature-complete
+  build that is only on a test target). The stage is dotted. An `-alpha.N` is never published.
 - Use `RMAJOR.MINOR.PATCH` only as a human release-train label in planning
   documents. The corresponding repository tag remains `vMAJOR.MINOR.PATCH`.
 - Cut releases only from `main` after the release-preparation pull request has
   merged.
 - Use annotated Git tags for release tags.
-- Keep release notes under `docs/releases/vMAJOR.MINOR.PATCH.md`.
+- Keep release evidence under `docs/releases/vMAJOR.MINOR.PATCH.md` (one file for the version, whichever
+  candidate is under test). The release notes themselves are the `## [X.Y.Z] - date` section of `CHANGELOG.md`.
 - Keep `CHANGELOG.md`, `package.json`, `package-lock.json`, and
   `addon/addon.json` aligned.
 - Attach checksummed release artifacts and the CycloneDX SBOM to the GitHub
@@ -66,12 +68,18 @@ release.
 Release candidate rules:
 
 - Use `rc.1`, `rc.2`, and later suffixes on the target stable version.
+- The manifests hold the target version only: from the release-preparation PR on, `package.json`,
+  `package-lock.json` and `addon/addon.json` say `X.Y.Z`, never `X.Y.Z-rc.N`. The stage is only in the tag, so the
+  final `vX.Y.Z` is the SAME COMMIT as the last accepted `-rc.N` (a fix is a new commit and the next `-rc.N`).
 - Keep `package.json`, `package-lock.json`, `addon/addon.json`,
-  `CHANGELOG.md`, and `docs/releases/vMAJOR.MINOR.PATCH-rc.N.md` aligned.
+  `CHANGELOG.md`, and `docs/releases/vMAJOR.MINOR.PATCH.md` aligned (older candidates have a file of their own,
+  `docs/releases/vMAJOR.MINOR.PATCH-rc.N.md`; those stay as history).
 - Publish RC tags only after the release-candidate preparation PR merges to
   `main`.
-- Mark GitHub Releases as prereleases automatically when the version contains a
-  prerelease suffix.
+- The release workflow creates a candidate as a pre-release that is not Latest; only a final release is Latest.
+- A final is promoted from the last accepted `-rc.N`, never cut from a beta: the accepted commit gets its `-rc.N`
+  (a run on the test target) and the final tag is made on that same commit. The workflow attaches the candidate's
+  assets to the final unchanged, after checking them against their recorded checksums; it never publishes a rebuild.
 - Promote to a stable release only after local gates, GitHub CI/security gates,
   artifact checksum verification, and any planned operator smoke testing pass.
 - Do not promote if any medium, high, or critical security finding is
@@ -81,6 +89,34 @@ Upstream release-candidate tags are compatibility signals, not stable baselines.
 Track them in roadmap or adapter-contract evidence when useful, but keep the
 default compatibility baseline on the latest upstream stable release unless the
 repository owner explicitly approves targeting an upstream RC.
+
+## Tags and the release workflow
+
+Pushing a tag `vX.Y.Z[-beta.N|-rc.N]` runs `.github/workflows/release-artifacts.yml`, which creates the GitHub
+release: **tagging is publishing**, so tag only when the candidate is ready. Tags are annotated, made on a commit
+that is on `main`, and never moved, renamed or deleted (a documented emergency repair approved by the operator is the
+one exception); a mistake is answered by a new tag.
+
+On the merged release-preparation commit, before any tag exists:
+
+```
+git fetch origin --tags
+node scripts/release-check.js check --tag vX.Y.Z-rc.N --ref <FULL_SHA> --pre-tag
+node scripts/release-check.js notes --tag vX.Y.Z-rc.N --ref <FULL_SHA>
+gh api "repos/<OWNER>/<REPO>/commits/<FULL_SHA>/check-runs?per_page=100" --paginate > runs.json
+node scripts/release-check.js checks --json runs.json --require test
+```
+
+The pre-tag check runs the same checks as the workflow does after the tag exists (the manifests and the dated
+CHANGELOG section match the tag's X.Y.Z, the commit is on `main`, the name is not taken, a final needs an existing
+annotated `-rc.N` tag on the same commit) and the last command is the check-run gate; a failure after the tag exists
+would burn the version. `bash scripts/cut-release.sh vX.Y.Z-rc.N` runs these and the local gates, then makes and
+pushes the tag (maintainer only). If a step of the workflow fails, fix the cause and run the workflow again from the
+Actions tab with the tag as input: it resumes the same draft release and never moves the tag; a release that is
+already published is left alone.
+
+Production installs a **final tag only**; a test target also takes a candidate tag. A fresh install or an update takes
+the tag (`--tag`) and writes down the tag, the full commit id and the previous tag for rollback.
 
 ## Required Preconditions
 
