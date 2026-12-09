@@ -57,9 +57,7 @@ jobs:
           stage=final
           case "$tag" in *-*) stage=${tag#*-}; stage=${stage%%.*} ;; esac
           version=${tag#v}; version=${version%%-*}
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "stage=$stage" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          { echo "tag=$tag"; echo "stage=$stage"; echo "version=$version"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
