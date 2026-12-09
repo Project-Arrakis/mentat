@@ -24,6 +24,8 @@ try {
   throw error;
 }
 
+if (config.ddLayoutIgnored) logInfo("map.dd_layout_ignored", { note: "MENTAT_MAP_DD_LAYOUT is not a whole number from 0 to 11; the flat Deep Desert picture stays" });
+
 // A pinned link uses TLS 1.3 and trusts only the certificate the operator pinned; an unpinned one uses plain fetch.
 const consoleFetch = config.consolePins ? createPinnedFetch(config.consolePins) : undefined;
 const client = createConsoleClient({ baseUrl: config.consoleUrl, apiKey: config.apiKey, fetchImpl: consoleFetch });

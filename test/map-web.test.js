@@ -356,3 +356,53 @@ test("trails: the renderer fades and caps, and the Trails switch is still in the
   assert.match(web("js/panels.js"), /opt\("trails", "Trails",/);
   for (const file of ["trails.js", "notice.js"]) assert.ok(!/setAttribute\(\s*["']style["']|cssText/.test(web(`js/${file}`)));
 });
+
+// ---- Deep Desert per-layout pictures (#499) ------------------------------------------------------
+import { DD_LAYOUT_FRAME } from "../src/map/catalog.js";
+import { SECTOR_GRID, sectorForWorldPoint } from "../src/map/web/js/place.js";
+
+test("layout picture: a world point lands on the pixel the frame says, top row = lowest y, no flip", () => {
+  const cam = createCamera();
+  cam.setBounds(DD_LAYOUT_FRAME);
+  cam.resize(1200, 900, { l: 0, t: 0, r: 0, b: 0 });
+  // The renderer draws the picture between the screen positions of the frame's two corners (render.js).
+  const [x0, y0] = cam.toScreen(DD_LAYOUT_FRAME.minX, DD_LAYOUT_FRAME.minY);
+  const [x1, y1] = cam.toScreen(DD_LAYOUT_FRAME.maxX, DD_LAYOUT_FRAME.maxY);
+  const W = 4096;
+  const pixel = (x, y) => { const [sx, sy] = cam.toScreen(x, y); return [Math.round((sx - x0) / (x1 - x0) * W), Math.round((sy - y0) / (y1 - y0) * W)]; };
+  // Places measured on the picture itself (a testing station in sector A9, one in C7, a shipwreck in F7)
+  assert.deepEqual(pixel(915815.3, 1033120.4), [3672, 3869]);
+  assert.deepEqual(pixel(599319.6, 509634.75), [3140, 2989]);
+  assert.deepEqual(pixel(519003.1, -194297.4), [3005, 1807]);
+  // the frame corners are the picture corners; the lowest y is the top row, the highest y the bottom row
+  assert.deepEqual(pixel(-1270000, -1270000), [0, 0]);
+  assert.deepEqual(pixel(1168400, 1168400), [W, W]);
+  assert.ok(pixel(0, -900000)[1] < pixel(0, 900000)[1], "low y is up the picture, high y is down it");
+  assert.ok(y0 < y1 && x0 < x1);
+});
+
+test("layout picture: the renderer draws the picture between the frame corners and never flips it", () => {
+  const src = web("js/render.js");
+  assert.match(src, /cam\.toScreen\(b\.minX, b\.minY\)/);
+  assert.match(src, /cam\.toScreen\(b\.maxX, b\.maxY\)/);
+  assert.match(src, /ctx\.drawImage\(bg, x0, y0, x1 - x0, y1 - y0\)/);
+  assert.ok(!/scale\(\s*-?1\s*,\s*-1\s*\)|scale\(\s*-1/.test(src), "no mirrored drawing");
+});
+
+test("layout picture: the sector grid is the game's own rectangle and does not follow the picture's frame", () => {
+  assert.deepEqual({ ...SECTOR_GRID }, { x0: -1268450, yTop: 1163467, cellX: 269650, cellY: 269217, divisions: 9 });
+  assert.notEqual(SECTOR_GRID.x0, DD_LAYOUT_FRAME.minX);
+  assert.equal(sectorForWorldPoint(-1268450 + 1000, 1163467 - 1000), "A1");
+  assert.equal(sectorForWorldPoint(915815.3, 1033120.4), "A9");
+  assert.equal(sectorForWorldPoint(599319.6, 509634.75), "C7");
+  assert.equal(sectorForWorldPoint(519003.1, -194297.4), "F7");
+  assert.equal(sectorForWorldPoint(-1269000, 0), null, "left of the grid even though inside the picture");
+});
+
+test("layout picture: the page shows the layout number beside the map name, built as text, not markup", () => {
+  const src = web("js/main.js");
+  assert.match(src, /Number\.isInteger\(m\.layout\)/);
+  assert.match(src, /`Layout \$\{m\.layout\}`/);
+  assert.ok(!/innerHTML/.test(src.slice(src.indexOf("function buildTabs"), src.indexOf("async function switchMap"))));
+  assert.match(web("map.css"), /\.tab-layout/);
+});

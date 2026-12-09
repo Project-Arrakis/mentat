@@ -154,6 +154,15 @@ export function parseNotBefore(value) {
   return t;
 }
 
+// The live Deep Desert layout, 0 to 11 (see docs/map.md). Unset or anything else means "not named": the flat picture stays.
+// Never throws: a typo must not stop the service, it only leaves the old picture.
+export function parseDdLayout(value) {
+  const raw = String(value ?? "").trim();
+  if (!/^\d{1,2}$/.test(raw)) return null;
+  const n = Number(raw);
+  return n >= 0 && n < 12 ? n : null;
+}
+
 export function parsePublicUrl(value) {
   let url;
   try { url = new URL(String(value || "")); } catch { throw new MapConfigError("MENTAT_MAP_PUBLIC_URL must be an absolute https address, such as https://kynes.example.org."); }
@@ -229,6 +238,8 @@ export function loadMapConfig(env = process.env, { readFile = createSecretReader
     assetsDir: String(env.MENTAT_MAP_ASSETS_DIR || "").trim(),
     // Optional JSON file of extra fixed places (see docs/map.md). Same sanitiser as the Console's rows.
     placesFile: String(env.MENTAT_MAP_PLACES_FILE || "").trim(),
+    ddLayout: parseDdLayout(env.MENTAT_MAP_DD_LAYOUT),
+    ddLayoutIgnored: String(env.MENTAT_MAP_DD_LAYOUT || "").trim() !== "" && parseDdLayout(env.MENTAT_MAP_DD_LAYOUT) === null,
     publicKinds,
     publicTypes,
     pushHz: int(env.MENTAT_MAP_PUSH_HZ, 2, { min: 1, max: 10, name: "MENTAT_MAP_PUSH_HZ" }),

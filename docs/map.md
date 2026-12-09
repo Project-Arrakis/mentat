@@ -43,6 +43,7 @@ The service reaches the Console over the private network. Plain `http` to the Co
 | `MENTAT_MAP_AGE_IDENTITY_FILE` / `MENTAT_MAP_AGE_BIN` | none / `/usr/bin/age` | the service's own age identity (mode 0400, not beside the encrypted files) and the `age` program, used for any `.age` secret file |
 | `MENTAT_MAP_HOST` / `MENTAT_MAP_PORT` | `127.0.0.1` / `3102` | where it listens |
 | `MENTAT_MAP_ASSETS_DIR` | none | folder filled by `sync-map-assets.sh`; without it the maps draw without art |
+| `MENTAT_MAP_DD_LAYOUT` | none | the live Deep Desert layout, a whole number 0 to 11 (the game picks one per week; the Console API does not say which). Set, with `deep-desert-L<NN>.webp` in the assets folder (two digits: `deep-desert-L06.webp`), the Deep Desert draws that layout's picture and the page shows "Layout N" beside the map name. Unset, invalid, or picture missing: the flat Deep Desert picture, as before (a layout number that is set but whose picture is missing is still shown) |
 | `MENTAT_MAP_PLACES_FILE` | none | optional JSON of extra fixed places (same fields as the Console's rows) |
 | `MENTAT_MAP_PUBLIC_KINDS` | `worm,storm,coriolis,npc,civilian` | live kinds shown |
 | `MENTAT_MAP_PUBLIC_TYPES` | all fixed-place types | fixed-place types shown |
@@ -224,7 +225,15 @@ Things to get right:
 - **After the weekly storm** the Deep Desert has no found places until players explore again. Hagga Basin keeps its permanent places and loses its renewable resources. An empty database is normal then, so the static layer, not the database, must carry the map.
 - **Old markers can pile up.** Where a server turns the Coriolis database wipe off, old Deep Desert markers stay, and the Console's own cleanup sweeps them before the storm. Do not draw a found place from a layout that is no longer live.
 - **Do not draw a place twice.** A found place and the same static place are one place: join them by position, and draw it once.
-- **The art is separate.** The per-layout pictures follow the same live layout number. They are private until cleared to ship.
+- **The art is separate.** The per-layout pictures follow the same live layout number: `MENTAT_MAP_DD_LAYOUT` names it and `/api/map/config` carries it as `layout` on the Deep Desert map (see "Per-layout Deep Desert pictures" below). Reading it from the game host is a later step.
+
+## Per-layout Deep Desert pictures
+
+The game ships twelve Deep Desert layouts (0 to 11). The flat Deep Desert picture from the Console shows none of them; a per-layout picture shows the islands and rock formations of the live one. They are `deep-desert-L00.webp` to `deep-desert-L11.webp` in `MENTAT_MAP_ASSETS_DIR` (not in this repository: copy them in beside the other pictures). Set `MENTAT_MAP_DD_LAYOUT` to the live layout and the service tells the page to load that one picture, and only that one, and to show "Layout N" beside the map name. Without the setting, or without that layout's file, nothing changes.
+
+**Frame.** These pictures cover the game's whole 24 by 24 tile square: world x and y from -1,270,000 to 1,168,400 (centimetres), not turned and not flipped, so the top row is the lowest y: `px = (x - minX) / (maxX - minX) * width`, `py = (y - minY) / (maxY - minY) * height`. The flat picture uses a slightly different frame (x -1,268,450 to 1,158,400, y -1,261,434 to 1,165,416); `/api/map/config` gives the bounds that belong to the picture it names, and the page draws the picture between those bounds. The A1..I9 sector grid is the game's own rectangle and is drawn the same way with either picture.
+
+**Notice.** Map pictures are renders of the game's own map meshes, re-shaded (contrast) by this project. Game content belongs to its owner (see `NOTICE`).
 
 ## Feed contract (optional second source)
 
@@ -289,4 +298,4 @@ The Chronicle (the page's feed of events) reports a field starting to bubble, er
 - **Coordinates.** Console rows and the realtime stream share a coordinate space on the evidence of the Console's own map, but this has to be confirmed on the live servers (a worm known to be at a place should draw there). Fix any offset in one place, `src/map/realtimeHub.js`.
 - **Storm and worm radii** are visual aids; the game does not report them.
 - **History** (the "Prescience" scrubber) is in memory for the last hour and resets when the service restarts.
-- **Art** is not in this repository (see `scripts/sync-map-assets.sh`); without it the map draws on a plain survey grid.
+- **Art** is not in this repository (see `scripts/sync-map-assets.sh` and "Per-layout Deep Desert pictures"); without it the map draws on a plain survey grid.

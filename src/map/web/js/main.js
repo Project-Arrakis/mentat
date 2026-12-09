@@ -105,7 +105,7 @@ function setSkin(skin) {
 // ---- maps ---------------------------------------------------------------------------------
 function buildTabs() {
   const tabs = $("tabs");
-  tabs.replaceChildren(...store.s.config.maps.map((m) => h("button", { type: "button", role: "tab", dataset: null, "aria-selected": "false", id: `tab-${m.key}`, onclick: () => switchMap(m.key) }, m.label)));
+  tabs.replaceChildren(...store.s.config.maps.map((m) => h("button", { type: "button", role: "tab", dataset: null, "aria-selected": "false", id: `tab-${m.key}`, onclick: () => switchMap(m.key) }, m.label, Number.isInteger(m.layout) && h("span", { class: "tab-layout" }, `Layout ${m.layout}`))));
 }
 async function switchMap(key, { keepView = false } = {}) {
   const def = store.s.config.maps.find((m) => m.key === key) || store.s.config.maps[0];
