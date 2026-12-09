@@ -1,6 +1,6 @@
 {
   "name": "mentat",
-  "version": "1.0.0-rc.5",
+  "version": "1.0.0",
   "private": true,
   "description": "Dune: Awakening Docker — Sahir Venn, the Mentat: a self-hosted Discord control panel for Dune Awakening server operations.",
   "type": "module",

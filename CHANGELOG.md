@@ -6,6 +6,10 @@ change notes under `docs/changes/`.
 
 ## Unreleased
 
+## [1.0.0] - 2026-12-09
+
+The release candidates `v1.0.0-rc.6` onward carry these entries; the final `v1.0.0` is the same commit as the last accepted candidate. Release evidence: [docs/releases/v1.0.0.md](docs/releases/v1.0.0.md).
+
 ### Security
 
 - **`npm overrides` for `glob` 14.0.3 and `minimatch` 11.0.4 (dev-only coverage chain `c8` -> `test-exclude`), GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249 (moderate)** (mentat#465). Cleared the red `dependency-audit` job on `main`. Not runtime code: `c8` is a devDependency. `npm audit --audit-level=moderate` reports 0 vulnerabilities; `npm test` and `npm run coverage:check` pass. No c8 release fixes this yet (c8 12.0.0 still pulls the same chain); drop the two overrides once `test-exclude` updates. No deploy impact.
