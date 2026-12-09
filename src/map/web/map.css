@@ -45,6 +45,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tabs button { background: transparent; border: 1px solid transparent; padding: 6px 12px; border-radius: 999px; white-space: nowrap; color: var(--ink-2); }
 .tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); box-shadow: 0 0 14px var(--glow); }
 .tabs button:hover:not([aria-selected="true"]) { border-color: var(--line); color: var(--ink); }
+.tabs .tab-layout { margin-left: 8px; font-size: 12px; opacity: .85; }
 .bar-end { display: flex; align-items: center; gap: 10px; }
 .pill { padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; white-space: nowrap; background: var(--chip); }
 .pill.live { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 10px var(--glow); }

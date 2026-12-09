@@ -24,6 +24,39 @@ export const MAPS = Object.freeze({
   }
 });
 
+// The Deep Desert has twelve world layouts (0..11) and the game picks one per week. When the operator names the live
+// one (MENTAT_MAP_DD_LAYOUT) and that layout's picture is in the assets folder, the page draws the per-layout picture.
+// Those pictures are renders of the game's map meshes in the exact tile square of the world: the frame below, NOT the
+// Console's flat picture frame above. Same orientation as everywhere on the page: the picture's top row is the lowest
+// y, so a world point maps to a pixel with no flip (px = (x - minX) / (maxX - minX) * W, py = (y - minY) / (maxY - minY) * H).
+// The A1..I9 sector grid (place.js) is the game's own rectangle and does not move with the picture.
+export const DD_LAYOUT_COUNT = 12;
+export const DD_LAYOUT_FRAME = Object.freeze({ minX: -1270000, maxX: 1168400, minY: -1270000, maxY: 1168400 });
+
+// "deep-desert-L06.webp" for layout 6.
+export function ddLayoutImage(layout) {
+  return `deep-desert-L${String(layout).padStart(2, "0")}.webp`;
+}
+
+// What the page is told about one map: its picture, its frame and (Deep Desert only) the layout number.
+// `files` is the set of picture names the install has; `ddLayout` is the validated layout number or null.
+export function mapEntry(map, files, ddLayout = null) {
+  let image = map.image;
+  let frame = { minX: map.minX, maxX: map.maxX, minY: map.minY, maxY: map.maxY };
+  const layoutMap = map.key === "DeepDesert";
+  if (layoutMap && Number.isInteger(ddLayout) && ddLayout >= 0 && ddLayout < DD_LAYOUT_COUNT && files.has(ddLayoutImage(ddLayout))) {
+    image = ddLayoutImage(ddLayout);
+    frame = { ...DD_LAYOUT_FRAME };
+  }
+  return {
+    key: map.key, label: map.label, grid: Boolean(map.grid),
+    ...(layoutMap ? { layout: Number.isInteger(ddLayout) ? ddLayout : null } : {}),
+    bounds: frame,
+    image: files.has(image) ? `/assets/${image}` : null,
+    overlays: Object.fromEntries(Object.entries(map.overlays || {}).filter(([, f]) => files.has(f)).map(([k, f]) => [k, `/assets/${f}`]))
+  };
+}
+
 export const MAP_KEYS = Object.freeze(Object.keys(MAPS));
 
 // "Survival_1" -> "HaggaBasin". Story maps, hubs, dungeons and the overmap are

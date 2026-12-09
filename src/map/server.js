@@ -4,7 +4,7 @@ import express from "express";
 import { readdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAPS, MAP_KEYS, validMapKey } from "./catalog.js";
+import { MAPS, MAP_KEYS, validMapKey, mapEntry } from "./catalog.js";
 import { sseFrame } from "./sse.js";
 import { createRateLimiter } from "./rateLimit.js";
 
@@ -134,15 +134,7 @@ export function createMapApp({ config, hub, store, auth = null, owned = null, no
     // icon key (lower-case name without extension) -> file name
     const icons = Object.fromEntries([...files].filter((f) => !/^(hagga-basin|deep-desert|polar-sink)/.test(f)).map((f) => [f.replace(/\.[^.]+$/, "").toLowerCase(), f]));
     res.json({
-      maps: MAP_KEYS.map((key) => {
-        const m = MAPS[key];
-        return {
-          key, label: m.label, grid: Boolean(m.grid),
-          bounds: { minX: m.minX, maxX: m.maxX, minY: m.minY, maxY: m.maxY },
-          image: files.has(m.image) ? `/assets/${m.image}` : null,
-          overlays: Object.fromEntries(Object.entries(m.overlays || {}).filter(([, f]) => files.has(f)).map(([k, f]) => [k, `/assets/${f}`]))
-        };
-      }),
+      maps: MAP_KEYS.map((key) => mapEntry(MAPS[key], files, config.ddLayout ?? null)),
       icons,
       kinds: [...config.publicKinds, ...(config.feed?.kinds || [])],
       types: config.publicTypes,

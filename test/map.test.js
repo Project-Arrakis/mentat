@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { loadMapConfig, MapConfigError, isPrivateHost, DEFAULT_PUBLIC_KINDS } from "../src/map/config.js";
+import { loadMapConfig, MapConfigError, isPrivateHost, parseDdLayout, DEFAULT_PUBLIC_KINDS } from "../src/map/config.js";
 import { createSseParser } from "../src/map/sse.js";
 import { createConsoleClient, ConsoleError } from "../src/map/consoleClient.js";
 import { createRealtimeHub, reasonFor } from "../src/map/realtimeHub.js";
@@ -12,7 +12,7 @@ import { createChronicle } from "../src/map/chronicle.js";
 import { createHistory } from "../src/map/history.js";
 import { sanitizeRow, createStaticStore } from "../src/map/staticStore.js";
 import { createMapApp } from "../src/map/server.js";
-import { MAPS, mapKeyForRealtime, mapKeyForFeed } from "../src/map/catalog.js";
+import { MAPS, mapKeyForRealtime, mapKeyForFeed, mapEntry, ddLayoutImage, DD_LAYOUT_FRAME } from "../src/map/catalog.js";
 import { sectorForWorldPoint, placePhrase } from "../src/map/web/js/place.js";
 import { classifyLive, classifyStatic, matchesQuery, tokensOf } from "../src/map/web/js/names.js";
 import { startFakeConsole, feedSnap } from "../scripts/map-fake-console.js";
@@ -270,6 +270,84 @@ test("places: the Deep Desert grid names sectors with A at the bottom", () => {
   assert.equal(mapKeyForRealtime("Story_Hub"), null);
   assert.equal(mapKeyForFeed("PolarCap_1"), "PolarCap");
   assert.equal(mapKeyForFeed("haggabasin"), "HaggaBasin");
+});
+
+// ---- Deep Desert per-layout pictures (#499) --------------------------------------------------
+test("config: MENTAT_MAP_DD_LAYOUT is a whole number 0 to 11; anything else is 'not named' and never stops the service", () => {
+  for (let n = 0; n < 12; n += 1) assert.equal(parseDdLayout(String(n)), n);
+  assert.equal(parseDdLayout(" 6 "), 6);
+  assert.equal(parseDdLayout("06"), 6);
+  for (const bad of [undefined, null, "", "  ", "12", "-1", "6.5", "1e1", "six", "0x5", "6;", "100", "NaN"]) assert.equal(parseDdLayout(bad), null, `${bad}`);
+  const f = files();
+  assert.equal(loadMapConfig(baseEnv(f)).ddLayout, null);
+  assert.equal(loadMapConfig(baseEnv(f)).ddLayoutIgnored, false);
+  assert.equal(loadMapConfig({ ...baseEnv(f), MENTAT_MAP_DD_LAYOUT: "6" }).ddLayout, 6);
+  const typo = loadMapConfig({ ...baseEnv(f), MENTAT_MAP_DD_LAYOUT: "twelve" });
+  assert.equal(typo.ddLayout, null);
+  assert.equal(typo.ddLayoutIgnored, true);
+});
+
+test("catalog: the layout picture and its frame apply only to the Deep Desert, only when the file is there", () => {
+  assert.equal(ddLayoutImage(6), "deep-desert-L06.webp");
+  assert.equal(ddLayoutImage(11), "deep-desert-L11.webp");
+  const flat = { minX: -1268450, maxX: 1158400, minY: -1261434, maxY: 1165416 };
+  const have = new Set(["deep-desert.png", "hagga-basin.png", "deep-desert-L06.webp"]);
+  const dd = (files, layout) => mapEntry(MAPS.DeepDesert, files, layout);
+  // set and present: the layout picture and the tile-square frame
+  assert.deepEqual(dd(have, 6).bounds, { minX: -1270000, maxX: 1168400, minY: -1270000, maxY: 1168400 });
+  assert.deepEqual(dd(have, 6).bounds, DD_LAYOUT_FRAME);
+  assert.equal(dd(have, 6).image, "/assets/deep-desert-L06.webp");
+  assert.equal(dd(have, 6).layout, 6);
+  assert.equal(dd(have, 6).grid, true);
+  // unset: the flat picture and the old bounds, no layout
+  assert.equal(dd(have, null).image, "/assets/deep-desert.png");
+  assert.deepEqual(dd(have, null).bounds, flat);
+  assert.equal(dd(have, null).layout, null);
+  // set, but that layout's file is missing: flat picture, old bounds; the number is still told
+  assert.equal(dd(have, 7).image, "/assets/deep-desert.png");
+  assert.deepEqual(dd(have, 7).bounds, flat);
+  assert.equal(dd(have, 7).layout, 7);
+  // out-of-range numbers never reach a file name
+  assert.equal(dd(have, 12).image, "/assets/deep-desert.png");
+  assert.equal(dd(have, -1).image, "/assets/deep-desert.png");
+  assert.equal(dd(have, 1.5).image, "/assets/deep-desert.png");
+  // no flat picture either: no picture, still the old bounds
+  assert.equal(dd(new Set(), null).image, null);
+  // other maps are untouched and carry no layout
+  const hb = mapEntry(MAPS.HaggaBasin, have, 6);
+  assert.equal(hb.image, "/assets/hagga-basin.png");
+  assert.ok(!("layout" in hb));
+  assert.equal(mapEntry(MAPS.PolarCap, have, 6).bounds.minX, -203200);
+});
+
+test("server: /api/map/config names the layout picture, its frame and the layout, one picture only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "map-assets-"));
+  for (const name of ["deep-desert.png", "hagga-basin.png", "deep-desert-L06.webp", "deep-desert-L03.webp"]) writeFileSync(join(dir, name), "x");
+  const base = { publicKinds: DEFAULT_PUBLIC_KINDS, feed: null, publicTypes: ["ore"], pushHz: 2, stormRadiusUu: 1, wormRingUu: 1, homeUrl: "", assetsDir: dir, maxViewers: 2, maxViewersPerIp: 1, clientIpHeader: "" };
+  async function ddEntry(extra) {
+    const app = createMapApp({ config: { ...base, ...extra }, hub: {}, store: {} });
+    const server = await new Promise((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    try {
+      const cfg = await (await fetch(`http://127.0.0.1:${server.address().port}/api/map/config`)).json();
+      return { entry: cfg.maps.find((m) => m.key === "DeepDesert"), cfg };
+    } finally { server.closeAllConnections?.(); server.close(); }
+  }
+  const withLayout = await ddEntry({ ddLayout: 6 });
+  assert.equal(withLayout.entry.image, "/assets/deep-desert-L06.webp");
+  assert.equal(withLayout.entry.layout, 6);
+  assert.deepEqual(withLayout.entry.bounds, { minX: -1270000, maxX: 1168400, minY: -1270000, maxY: 1168400 });
+  assert.equal(withLayout.cfg.maps.filter((m) => /deep-desert/.test(m.image || "")).length, 1, "one Deep Desert picture is named");
+  assert.ok(!Object.keys(withLayout.cfg.icons).some((k) => k.startsWith("deep-desert")), "layout pictures are not map icons");
+  const without = await ddEntry({ ddLayout: null });
+  assert.equal(without.entry.image, "/assets/deep-desert.png");
+  assert.equal(without.entry.layout, null);
+  assert.equal(without.entry.bounds.minX, -1268450);
+  const absent = await ddEntry({});
+  assert.equal(absent.entry.image, "/assets/deep-desert.png");
+  const missing = await ddEntry({ ddLayout: 9 });
+  assert.equal(missing.entry.image, "/assets/deep-desert.png");
+  assert.equal(missing.entry.bounds.maxY, 1165416);
+  assert.equal(missing.entry.layout, 9);
 });
 
 // ---- the whole service against the fake console --------------------------------------------

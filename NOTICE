@@ -12,3 +12,7 @@ terms, EULA, rules, and self-hosting requirements.
 
 Do not redistribute Funcom game files, Docker image tarballs, tokens, secrets,
 or proprietary assets with this project.
+
+Map pictures served by the map service are renders of the game's own map meshes,
+re-shaded (contrast) by this project. Game content belongs to its owner. The
+pictures are not part of this repository.
