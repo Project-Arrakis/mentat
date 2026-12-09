@@ -353,6 +353,6 @@ test("chart notice: says what is true about the picture and the points, nothing 
 test("trails: the renderer fades and caps, and the Trails switch is still in the overlays", () => {
   const src = web("js/render.js");
   assert.match(src, /fadeTrail\(store\.trailTimed\(/);
-  assert.match(web("js/panels.js"), /opt\("trails", "Trails"\)/);
+  assert.match(web("js/panels.js"), /opt\("trails", "Trails",/);
   for (const file of ["trails.js", "notice.js"]) assert.ok(!/setAttribute\(\s*["']style["']|cssText/.test(web(`js/${file}`)));
 });
