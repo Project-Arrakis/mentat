@@ -45,8 +45,8 @@ export function commitOf(repo, ref) {
 // The lines under `## [core] - date`, up to the next `## ` heading, or null when there is no such dated section.
 export function changelogSection(text, core) {
   const lines = text.split(/\r?\n/);
-  const head = new RegExp(`^## \\[${core.replace(/\./g, '\\.')}\\] - \\d{4}-\\d{2}-\\d{2}\\s*$`);
-  const start = lines.findIndex((l) => head.test(l));
+  const prefix = `## [${core}] - `;
+  const start = lines.findIndex((l) => l.startsWith(prefix) && /^\d{4}-\d{2}-\d{2}\s*$/.test(l.slice(prefix.length)));
   if (start < 0) return null;
   const body = [];
   for (const line of lines.slice(start + 1)) {
