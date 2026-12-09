@@ -47,7 +47,7 @@ export async function validateReleaseMetadata({
   }
 
   if (changelog && !hasChangelogEntry(changelog, version)) {
-    errors.push(`CHANGELOG.md must include a "## v${version}" entry.`);
+    errors.push(`CHANGELOG.md must include a "## [${version}] - YYYY-MM-DD" entry (or the older "## v${version}").`);
   }
 
   if (errors.length > 0) {
@@ -72,8 +72,10 @@ async function readJson(path, label, readText) {
 
 function hasChangelogEntry(changelog, version) {
   const expectedHeading = `## v${version}`;
+  // the organization's release requirement (Requirement 34) heading, "## [X.Y.Z] - date", is accepted beside the older "## vX.Y.Z" one
+  const dated = `## [${version}] - `;
   return changelog.split(/\r?\n/).some((line) => (
-    line === expectedHeading || line.startsWith(`${expectedHeading} `)
+    line === expectedHeading || line.startsWith(`${expectedHeading} `) || line.startsWith(dated)
   ));
 }
 
