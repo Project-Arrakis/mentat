@@ -187,4 +187,4 @@ Current release: **v1.0.0-rc.5**. Promotion is gated by the [v1.0.0 Promotion Ch
 
 ## Credits
 
-Mentat is part of [Project Arrakis](https://github.com/Project-Arrakis), created and maintained by Dark Dante ([yacketrj](https://github.com/yacketrj)) with contributions from the community. Please credit Dark Dante (yacketrj - Project Arrakis) as the original developer when sharing or redistributing the project, and when you use any part of its code or tooling in your own project.
+Mentat is part of [Project Arrakis](https://github.com/Project-Arrakis), created and maintained by Dark Dante ([yacketrj](https://github.com/yacketrj)) with contributions from the community. Please credit [Dark Dante (yacketrj - Project Arrakis)](https://github.com/yacketrj) as the original developer when sharing or redistributing the project, and when you use any part of its code or tooling in your own project.
