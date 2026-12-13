@@ -6,6 +6,10 @@ change notes under `docs/changes/`.
 
 ## Unreleased
 
+### Documentation
+
+- README: a Credits section names Project Arrakis and its creator, Dark Dante (yacketrj - Project Arrakis), as the original developer.
+
 ## [1.0.0] - 2026-12-09
 
 The release candidates `v1.0.0-rc.6` onward carry these entries; the final `v1.0.0` is the same commit as the last accepted candidate. Release evidence: [docs/releases/v1.0.0.md](docs/releases/v1.0.0.md).
