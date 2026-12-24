@@ -6,6 +6,10 @@ change notes under `docs/changes/`.
 
 ## Unreleased
 
+### Security
+
+- **`semver` 7.8.5 -> 7.8.6 (transitive via `better-sqlite3` -> `prebuild-install` -> `node-abi`, and dev-only `c8` -> `istanbul-lib-report` -> `make-dir`), GHSA-rfgr-cjwv-66j6 (moderate): ReDoS in range parsing.** Lockfile-only bump (mentat#517); no `package.json` change. Cleared the red `dependency-audit` job of the scheduled Security Gates run. Takes effect on the bot only after the next deploy; not deployed by this change.
+
 ## [1.0.0] - 2026-12-09
 
 The release candidates `v1.0.0-rc.6` onward carry these entries; the final `v1.0.0` is the same commit as the last accepted candidate. Release evidence: [docs/releases/v1.0.0.md](docs/releases/v1.0.0.md).
