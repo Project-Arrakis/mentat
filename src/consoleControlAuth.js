@@ -58,7 +58,7 @@ export function consoleCapabilities() {
   const available = controlKeyStorageAvailable();
   return {
     contract: 1,
-    features: available ? ["control.v1", "registration.read", "unregister"] : [],
+    features: available ? ["control.v1", "registration.read", "unregister", "roles.v2"] : [],
     control: {
       available,
       signature: "v1",
