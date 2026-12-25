@@ -291,8 +291,9 @@ work under this phase should be planned.
 
 ## Console control requests
 
-Requests a console makes about its own registration (mentat#519). Unregister,
-the registration read and roles v2 will use this; no signed route exists yet.
+Requests a console makes about its own registration (mentat#519). The
+[registration read](#registration-read) is the first signed route; unregister
+and roles v2 will follow.
 
 **Control key.** The console mints 32 random bytes and sends them once, as
 unpadded base64url, in the `controlKey` field of its registration
@@ -350,9 +351,55 @@ implementations.
 | Status | Meaning |
 |---|---|
 | 400, 413, 415 `invalid_request` | The body is not valid JSON, is over 100 kB, or has an unknown charset or encoding |
+| 400 `invalid_request` | `consoleUrl` is missing, empty or repeated |
 | 401 `unauthorized` | Unknown guild, guild without a key, bad signature, stale timestamp or used nonce. Always the same answer |
 | 403 | The proxy secret is missing, wrong or not configured |
+| 409 `console_mismatch` | `consoleUrl` is not the URL the server was registered with |
 | 429 `rate_limited` | More than 10 correctly signed requests a minute for the guild, or, for requests that fail authentication, more than 300 a minute in total. `Retry-After` is set |
 | 503 `unavailable` | The encryption key or the database cannot be used |
 
 A retry needs a new nonce, also after 429.
+
+### Registration read
+
+`GET /api/consoles/:guildId/registration?consoleUrl=...` (mentat#523) tells a
+console what this service holds for its server. Capabilities lists it as
+`registration.read`.
+
+`consoleUrl` is required and must be exactly the URL sent with the registration.
+It is in the query because a GET has no body, so the signature covers it. Sign
+the path and query exactly as sent; build it with `URL` and `searchParams`, which
+encode it the same way the proxy does. Any other parameter, and any body, is
+ignored: only the server in the path counts.
+
+```json
+{ "status": "active", "keyMatches": true, "roleMappingHash": "e1b8...", "updatedAt": "2027-01-15T08:00:01.000Z" }
+```
+
+| Field | Meaning |
+|---|---|
+| `status` | `active`; `suspended` when the bot was removed from the server; `unregistered` |
+| `keyMatches` | The control key that signed this request belongs to the server's current registration. `false` only with `unregistered`. A key the service does not know gets 401 |
+| `roleMappingHash` | See below. `null` with `unregistered` |
+| `updatedAt` | When the registration or its status last changed, in UTC. A role change does not move it. With `unregistered`, the time of the unregister |
+
+`keyMatches` says nothing about the adapter token, because the control key is
+separate from it. A console that changed its token without registering again
+still reads `active` and `true`, although the bot can no longer reach it.
+
+**After an unregister** the same key and URL read `unregistered` for 30 days,
+and can do nothing else. After that, or as soon as any console registers the
+server again, the key gets 401. Only `unregistered` proves the unregister: a wrong
+clock, for example, gives the same 401.
+
+**Role mapping hash.** Lower-case hex SHA-256 of this JSON as UTF-8, without
+whitespace and with the keys in this order:
+
+```
+{"adminRoleIds":[...],"moderatorRoleIds":[...],"playerRoleIds":[...]}
+```
+
+Each list holds the role ids as strings, without duplicates, sorted as text and
+not as numbers (`"1000000000000000003"` comes before `"900000000000000001"`). An
+empty tier is `[]`. `roleMappingVectors` in
+`test/fixtures/console-control-v1.json` holds test vectors.

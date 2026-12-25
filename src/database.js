@@ -271,11 +271,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_service_applications_pending
 
 -- console_control_keys / console_control_nonces / console_idempotency_results
 -- (mentat#519) and console_registration_tombstones (mentat#523): signed console
--- control requests. New tables only, so like the
--- goals tables above they need NO SCHEMA_VERSION bump: db.exec(SCHEMA) creates
--- them on every start, whatever the version. v10 stays reserved for mentat#446
--- and v11 for the goal provenance columns; bumping past them here would make
--- their "version < N" steps skip. Rollback: scripts/rollback-console-control.js.
+-- control requests. New tables only, so like the goals tables above they need NO
+-- SCHEMA_VERSION bump: db.exec(SCHEMA) creates them on every start, whatever the
+-- version. v10 stays reserved for mentat#446 and v11 for the goal provenance
+-- columns; bumping past them here would make their "version < N" steps skip.
+-- Rollback: scripts/rollback-console-control.js.
 
 -- The CHECK refuses the "plain:" form that encryptColumn() falls back to when
 -- no encryption key is configured.
