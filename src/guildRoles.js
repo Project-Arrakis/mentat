@@ -13,6 +13,7 @@
 // before deciding whether to write at all:
 //   - findRoleTierConflict(): read-only, no DB writes.
 //   - applyGuildRoleMapping(): the write side.
+import { createHash } from "node:crypto";
 import { addGuildRole, removeGuildRole, getGuildRoles } from "./database.js";
 
 const TIERS = ["admin", "moderator", "observer"];
@@ -188,4 +189,18 @@ export function replaceGuildRoleMapping(db, guildId, { adminRoleIds = [], modera
   });
   run();
   return result;
+}
+
+// roleMappingHash (mentat#523): lets a console and this service compare a role
+// mapping without sending it. Lower-case hex SHA-256 of the UTF-8 JSON object
+// {"adminRoleIds":[...],"moderatorRoleIds":[...],"playerRoleIds":[...]}: keys in
+// that order, no whitespace, each list without duplicates and sorted as text
+// (not as numbers). The console computes the same; both are pinned by
+// test/fixtures/console-control-v1.json.
+export function roleMappingHash({ playerRoleIds, moderatorRoleIds, adminRoleIds }) {
+  const list = (ids) => [...new Set(ids)].sort();
+  const canonical = JSON.stringify({
+    adminRoleIds: list(adminRoleIds), moderatorRoleIds: list(moderatorRoleIds), playerRoleIds: list(playerRoleIds)
+  });
+  return createHash("sha256").update(canonical).digest("hex");
 }

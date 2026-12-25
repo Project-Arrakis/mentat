@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { logInfo, logError } from "./logger.js";
 import { requireProxySecret, requireProxySecretFailClosed, proxySecretValidFailClosed } from "./proxyAuth.js";
-import { captureConsoleBody, consoleCapabilities, controlKeyProblem, CONTROL_KEY_PROBLEMS } from "./consoleControlAuth.js";
+import { captureConsoleBody, consoleCapabilities, controlKeyProblem, createConsoleControlAuth, CONTROL_KEY_PROBLEMS } from "./consoleControlAuth.js";
+import { createRegistrationReadHandler } from "./consoleRegistrationRead.js";
 import { verifyAndRegisterConsole } from "./consoleRegistration.js";
 import { recordGlobalConsoleRegistrationAttempt, recordGlobalConfirmationStatusAttempt } from "./consoleRegistrationRateLimit.js";
 import { stageAutoInviteSession, handleAutoInviteCallback } from "./autoInvite.js";
@@ -775,6 +776,11 @@ export function createSetupServer(config) {
     res.set("Cache-Control", "no-store");
     res.json(consoleCapabilities());
   });
+
+  // Signed console control routes (mentat#519). One instance, so they share
+  // their rate limits.
+  const controlAuth = createConsoleControlAuth(db);
+  app.get("/api/consoles/:guildId/registration", ...controlAuth({ allowUnregistered: true }), createRegistrationReadHandler(db));
 
   // POST /api/consoles/register (mentat#316, hosted-bot OAuth registration
   // design, Task 11) -- Core's console calls this directly (never through

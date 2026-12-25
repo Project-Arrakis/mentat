@@ -270,7 +270,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_service_applications_pending
 -- in-game state depends on it.
 
 -- console_control_keys / console_control_nonces / console_idempotency_results
--- (mentat#519): signed console control requests. New tables only, so like the
+-- (mentat#519) and console_registration_tombstones (mentat#523): signed console
+-- control requests. New tables only, so like the
 -- goals tables above they need NO SCHEMA_VERSION bump: db.exec(SCHEMA) creates
 -- them on every start, whatever the version. v10 stays reserved for mentat#446
 -- and v11 for the goal provenance columns; bumping past them here would make
@@ -307,6 +308,19 @@ CREATE TABLE IF NOT EXISTS console_idempotency_results (
   response_json TEXT NOT NULL,
   expires_at_ms INTEGER NOT NULL,
   PRIMARY KEY (guild_id, idempotency_key)
+);
+
+-- What an unregister leaves behind for 30 days, so the console that
+-- unregistered can still prove it. control_key is that console's key,
+-- console_url_hash the lower-case hex SHA-256 of its URL, result_json the answer
+-- it was given. No foreign key: it must outlive the guild row.
+CREATE TABLE IF NOT EXISTS console_registration_tombstones (
+  guild_id TEXT PRIMARY KEY,
+  control_key TEXT NOT NULL CHECK (control_key LIKE 'enc:%'),
+  console_url_hash TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  unregistered_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
 );
 `;
 
@@ -712,10 +726,15 @@ function writeGuild(db, { guildId, guildName, consoleUrl, adapterToken, status =
   }
 
   replaceConsoleControlKey(db, guildId, keptKey);
+  // A row without a URL is not a registration: Discord reporting that the bot
+  // left also writes one, after an unregister.
+  if (consoleUrl) deleteConsoleTombstones(db, "guild_id = ?", guildId);
 }
 
 // ── Console control requests (mentat#519) ───────────────────────────────
 const CONTROL_KEY_TABLE = "console_control_keys";
+const TOMBSTONE_TABLE = "console_registration_tombstones";
+const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CONTROL_KEY_ERROR_TTL_MS = 60 * 1000; // a read error may be temporary
 const CONTROL_NONCE_TTL_MS = 10 * 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -768,35 +787,92 @@ function replaceConsoleControlKey(db, guildId, controlKey) {
 // or not, would decrypt and add a secret_access_log row.
 const controlKeyCaches = new WeakMap();
 
-// Returns the guild's 32 key bytes, or undefined if it has none that belongs to
-// its current registration. Throws when a
-// stored key cannot be decrypted; the caller must fail closed.
-export function getConsoleControlKey(db, guildId) {
+// Decrypts the control key that `table` stores for a guild. `stored` undefined
+// means there is none: forgets a cached key and returns undefined.
+function readControlKey(db, table, guildId, stored) {
   if (!controlKeyCaches.has(db)) controlKeyCaches.set(db, new Map());
   const cache = controlKeyCaches.get(db);
-  const row = db.prepare("SELECT control_key, registration_ref FROM console_control_keys WHERE guild_id = ?").get(guildId);
-  if (!row || row.registration_ref !== registrationRef(db, guildId)) {
-    cache.delete(guildId);
+  const cacheKey = `${table}/${guildId}`;
+  if (stored === undefined) {
+    cache.delete(cacheKey);
     return undefined;
   }
-  let entry = cache.get(guildId);
-  if (entry?.stored !== row.control_key || (entry.error && Date.now() >= entry.retryAtMs)) {
-    entry = { stored: row.control_key };
+  let entry = cache.get(cacheKey);
+  if (entry?.stored !== stored || (entry.error && Date.now() >= entry.retryAtMs)) {
+    entry = { stored };
     try {
-      entry.key = parseControlKey(decryptColumn(db, CONTROL_KEY_TABLE, guildId, "control_key", row.control_key));
+      entry.key = parseControlKey(decryptColumn(db, table, guildId, "control_key", stored));
       if (!entry.key) throw new Error("The stored console control key is not valid.");
     } catch (error) {
       entry.error = error;
       entry.retryAtMs = Date.now() + CONTROL_KEY_ERROR_TTL_MS;
     }
-    cache.set(guildId, entry);
+    cache.set(cacheKey, entry);
   }
   if (entry.error) throw entry.error;
   return entry.key;
 }
 
-// Records a nonce. Returns false if this guild has already used it.
+// Returns the guild's 32 key bytes, or undefined if it has none that belongs to
+// its current registration. Throws when a
+// stored key cannot be decrypted; the caller must fail closed.
+export function getConsoleControlKey(db, guildId) {
+  const row = db.prepare("SELECT control_key, registration_ref FROM console_control_keys WHERE guild_id = ?").get(guildId);
+  const current = row && row.registration_ref === registrationRef(db, guildId);
+  return readControlKey(db, CONTROL_KEY_TABLE, guildId, current ? row.control_key : undefined);
+}
+
+// The guild's current registration without its token, which stays encrypted.
+// Undefined when it has none; unregister leaves a row without a URL.
+export function getConsoleRegistration(db, guildId) {
+  return db.prepare("SELECT status, console_url, updated_at FROM guilds WHERE guild_id = ? AND console_url <> ''").get(guildId);
+}
+
+// What the last unregister left behind: { key, consoleUrlHash, result,
+// unregisteredAtMs }. Undefined once it has expired, and whenever the guild has a
+// registration, also one written by older code that does not know this table.
+// Throws when the stored key cannot be decrypted; the caller must fail closed.
+export function getConsoleTombstone(db, guildId, nowMs = Date.now()) {
+  const row = getConsoleRegistration(db, guildId)
+    ? undefined
+    : db.prepare("SELECT * FROM console_registration_tombstones WHERE guild_id = ? AND expires_at_ms > ?").get(guildId, nowMs);
+  const key = readControlKey(db, TOMBSTONE_TABLE, guildId, row?.control_key);
+  return row && {
+    key, consoleUrlHash: row.console_url_hash, result: JSON.parse(row.result_json), unregisteredAtMs: row.unregistered_at_ms
+  };
+}
+
+// For the unregister step: call it in the same transaction, before the
+// registration and its control key are removed. Replaces an earlier tombstone.
+export function saveConsoleTombstone(db, { guildId, result, nowMs = Date.now() }) {
+  const key = getConsoleControlKey(db, guildId);
+  if (!key) throw new Error("Refusing to store a tombstone: the guild has no control key.");
+  if (!isEncryptionConfigured()) throw new Error("Refusing to store a console control key without encryption at rest.");
+  const urlHash = createHash("sha256").update(getConsoleRegistration(db, guildId).console_url).digest("hex");
+  db.prepare(`
+    INSERT OR REPLACE INTO console_registration_tombstones
+      (guild_id, control_key, console_url_hash, result_json, unregistered_at_ms, expires_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(
+    guildId, encryptColumn(db, TOMBSTONE_TABLE, guildId, "control_key", key.toString("base64url")), urlHash,
+    JSON.stringify(result), nowMs, nowMs + TOMBSTONE_TTL_MS
+  );
+}
+
+// `where` is a fixed condition from this file, never input.
+function deleteConsoleTombstones(db, where, value) {
+  db.transaction(() => {
+    db.prepare(`
+      DELETE FROM secret_keys WHERE table_name = ? AND row_key IN (SELECT guild_id FROM console_registration_tombstones WHERE ${where})
+    `).run(TOMBSTONE_TABLE, value);
+    db.prepare(`DELETE FROM console_registration_tombstones WHERE ${where}`).run(value);
+  })();
+}
+
+// Records a nonce. Returns false if this guild has already used it. Runs for
+// every authenticated request, so expired tombstones are removed here too.
 export function consumeConsoleControlNonce(db, { guildId, nonce, nowMs = Date.now() }) {
+  deleteConsoleTombstones(db, "expires_at_ms <= ?", nowMs);
   db.prepare("DELETE FROM console_control_nonces WHERE expires_at_ms <= ?").run(nowMs);
   return db.prepare(`
     INSERT INTO console_control_nonces (guild_id, nonce, expires_at_ms) VALUES (?, ?, ?)

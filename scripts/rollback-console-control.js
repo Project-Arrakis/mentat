@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 //
 // rollback-console-control.js -- removes the console control tables
-// (mentat#519) from a mentat database.
+// (mentat#519, mentat#523) from a mentat database.
 //
-// Rolling the CODE back does not need this: older code ignores the three
+// Rolling the CODE back does not need this: older code ignores these
 // tables. Use it to remove the stored control keys as well, or to start the
 // feature again from nothing. schema_version is not touched, because the
 // tables never had a version of their own.
@@ -27,7 +27,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import Database from "better-sqlite3";
 
-const TABLES = ["console_control_keys", "console_control_nonces", "console_idempotency_results"];
+const TABLES = ["console_control_keys", "console_control_nonces", "console_idempotency_results", "console_registration_tombstones"];
 
 export async function runRollback(dbPath, { dryRun = false } = {}) {
   const db = new Database(dbPath, { fileMustExist: true });
@@ -47,7 +47,7 @@ export async function runRollback(dbPath, { dryRun = false } = {}) {
     chmodSync(backupPath, 0o600);
     db.transaction(() => {
       for (const table of TABLES) db.prepare(`DROP TABLE IF EXISTS ${table}`).run();
-      db.prepare("DELETE FROM secret_keys WHERE table_name = 'console_control_keys'").run();
+      db.prepare("DELETE FROM secret_keys WHERE table_name IN ('console_control_keys', 'console_registration_tombstones')").run();
     })();
     return { dryRun, rows, backupPath };
   } finally {
