@@ -16,7 +16,11 @@ player data:
   (`expires_at` is checked by callers), but a real bearer credential for
   that Discord user's account while it lasts.
 
-Without `ACP_SECRETS_KEY`/`ACP_SECRETS_KEY_FILE` configured, both columns
+A third credential, `console_control_keys.control_key` (mentat#519), lets a
+console sign control requests for its guild. It is never stored in plaintext:
+without a configured key, a registration that carries one is refused with 503.
+
+Without `ACP_SECRETS_KEY`/`ACP_SECRETS_KEY_FILE` configured, the first two
 are stored in plaintext. A single compromise of the shared database file
 (a misconfigured backup, an unrelated bug in a write path, a stolen disk
 snapshot) would expose every connected operator's adapter credential at

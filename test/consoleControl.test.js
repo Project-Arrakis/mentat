@@ -483,7 +483,7 @@ for (const version of [9, 10, 11]) {
       const db = createDatabase(dbPath);
       for (const table of TABLES) assert.ok(tableNames(db).includes(table), table);
       assert.equal(db.prepare("SELECT version FROM schema_version").pluck().get(), version);
-      assert.equal(getGuild(db, GUILD_A).adapter_token, "adapter");
+      assert.equal(getGuild(db, GUILD_A).adapter_token, run === 1 ? "adapter" : `token-${GUILD_A}`);
       assert.equal(db.prepare("SELECT count(*) FROM guild_roles").pluck().get(), 1);
       if (run === 1) register(db, GUILD_A, key);
       else assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key), "a re-run keeps stored keys");

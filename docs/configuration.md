@@ -562,6 +562,7 @@ In multi-tenant mode:
 | `GET /oauth/callback` | Discord OAuth2 callback |
 | `POST /setup/register` | Guild registration API (manual/portal path) |
 | `POST /api/consoles/register` | In-console registration API — called directly by the Dune Docker Console's "Connect to hosted bot" button, never through the portal; independently re-verifies Discord guild ownership before registering |
+| `GET /api/consoles/capabilities` | Which console control features this service has (needs the proxy secret); see [Console control requests](multi-tenant-design.md#console-control-requests) |
 | `GET /health` | Setup server health check |
 
 ### Database Schema
@@ -580,10 +581,13 @@ survive a process restart to be correct.
 The bot's SQLite database (`data/acp.db`) now holds only:
 - `guilds` — Per-guild console URL, encrypted adapter token, status, and
   (opt-in) live-stats-sharing secret/consent record
+- `console_control_keys` / `console_control_nonces` / `console_idempotency_results`
+  — Encrypted per-guild control keys, used nonces (10 minutes) and stored
+  results of console control requests (30 days)
 - `guild_roles` — Per-guild observer/admin/moderator role IDs
 - `guild_settings` — Per-guild RBAC mode, cooldowns, schedule
 - `key_versions` / `secret_keys` / `secret_access_log` — KEK/DEK
-  bookkeeping for the encrypted columns on `guilds` above
+  bookkeeping for the encrypted columns above
 
 ---
 

@@ -288,3 +288,51 @@ work under this phase should be planned.
 - `.env` config still works for self-hosted deployments
 - If no guild config found, fallback to `.env`
 - Migration script to import `.env` config as initial guild
+
+## Console control requests
+
+Requests a console makes about its own registration (mentat#519). Unregister,
+the registration read and roles v2 will use this; no signed route exists yet.
+
+**Control key.** The console mints 32 random bytes and sends them once, as
+unpadded base64url, in the `controlKey` field of its registration
+(`POST /api/consoles/register` or `POST /api/consoles/auto-invite/start`). It
+must differ from the adapter token. The answer then carries
+`controlKeyAccepted: true`; an older service leaves that out. With auto-invite
+the key is saved when the owner confirms. After that only signatures are sent,
+and Mentat never returns the key.
+
+- Every registration replaces the stored key, and one without a key removes it.
+  A console that is no longer the registered one can therefore not sign.
+- To rotate the key, or to replace a lost one, register again.
+- A console registered before control keys existed has none. When
+  `GET /api/consoles/capabilities` lists `control.v1` and the console holds no
+  key, it should ask its owner to register once more. Everything else keeps
+  working until then.
+
+**Capabilities.** `{contract, features, control}`. `features` lists only what
+this service can do now. 404 means an older service.
+
+**Signature.** Three headers:
+
+| Header | Value |
+|---|---|
+| `X-Mentat-Console-Timestamp` | Unix time in seconds, within 120 s of Mentat's clock |
+| `X-Mentat-Console-Nonce` | 16 random bytes, unpadded base64url; single use |
+| `X-Mentat-Console-Signature` | unpadded base64url of HMAC-SHA256 over the string below, keyed with the 32 key bytes |
+
+The signed string is these lines joined with `\n`: `v1`, method, path (with the
+query string, if any), guild id, timestamp, nonce, lower-case hex SHA-256 of the
+body bytes. `test/fixtures/console-control-v1.json` holds test vectors for both
+implementations.
+
+**Answers.** Errors are `{error: {code, message}}`, except the proxy check.
+
+| Status | Meaning |
+|---|---|
+| 401 `unauthorized` | Unknown guild, guild without a key, bad signature, stale timestamp or used nonce. Always the same answer |
+| 403 | The proxy secret is missing, wrong or not configured |
+| 429 `rate_limited` | More than 10 requests a minute for the guild, or 300 for the service. `Retry-After` is set |
+| 503 `unavailable` | The encryption key or the database cannot be used |
+
+A retry needs a new nonce, also after 429.
