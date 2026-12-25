@@ -367,9 +367,10 @@ console what this service holds for its server. Capabilities lists it as
 `registration.read`.
 
 `consoleUrlHash` is required: the lower-case hex SHA-256 of the console URL,
-exactly as sent with the registration. It is a hash because request logs along
-the way keep query strings, and the URL would identify the console there. Any
-other parameter, and any body, is ignored: only the server in the path counts.
+exactly as sent with the registration. It is a hash so that the URL does not
+stand readable in request logs along the way. It is not a secret: someone who has
+such a log can still test guesses against it. Any other parameter, and any body,
+is ignored: only the server in the path counts.
 
 ```json
 { "status": "active", "keyMatches": true, "roleMappingHash": "e1b8...", "updatedAt": "2027-01-15T08:00:01.000Z" }
