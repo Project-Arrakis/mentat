@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { Status } from "discord.js";
 import { addGuildRole, createDatabase, getConsoleControlRegistration, getGuildRoles, getGuildStatus } from "../src/database.js";
 import { isCommandAllowed } from "../src/commands.js";
 import { CONTROL_HEADERS, consoleUrlHash } from "../src/consoleControlSignature.js";
@@ -43,8 +44,8 @@ const readRegistration = (base, key, guildId = GUILD_A) => answer(base, signedRe
 
 // A Discord client whose servers have these roles, and the @everyone role that
 // has the server's own id.
-function fakeClient(roleIds = [P1, P2, M1, A1], { ready = true, available = true, guildIds = [GUILD_A, GUILD_B] } = {}) {
-  const guild = (id) => ({ id, available, roles: { cache: new Map([id, ...roleIds].map((roleId) => [roleId, { id: roleId }])) } });
+function fakeClient(roleIds = [P1, P2, M1, A1], { ready = true, shardStatus = Status.Ready, available = true, guildIds = [GUILD_A, GUILD_B] } = {}) {
+  const guild = (id) => ({ id, available, shard: { status: shardStatus }, roles: { cache: new Map([id, ...roleIds].map((roleId) => [roleId, { id: roleId }])) } });
   return { isReady: () => ready, guilds: { cache: new Map(guildIds.map((id) => [id, guild(id)])) } };
 }
 
@@ -138,7 +139,10 @@ test("a role Discord does not have is reported, and stored like the others", () 
 
 for (const [name, client] of Object.entries({
   "no Discord client": undefined,
-  "the bot is not connected": fakeClient([P1], { ready: false }),
+  "the bot has not connected yet": fakeClient([P1], { ready: false }),
+  // discord.js keeps isReady() true when it loses the connection later.
+  "the connection was lost": fakeClient([P1], { shardStatus: Status.Disconnected }),
+  "the bot is connecting again": fakeClient([P1], { shardStatus: Status.Resuming }),
   "the bot is not in the server": fakeClient([P1], { guildIds: [GUILD_B] }),
   "Discord reports the server as unavailable": fakeClient([], { available: false })
 })) {
@@ -159,6 +163,16 @@ test("a server the bot was removed from can still save its mapping and stays sus
   assert.deepEqual([status, body.cacheStale, getGuildStatus(db, GUILD_A)], [200, true, "suspended"]);
   assert.deepEqual(stored(db), STORED);
 }, { client: fakeClient([], { guildIds: [] }) }));
+
+test("the @everyone role can be a player, but not a moderator or admin", () => withRegistered(async ({ base, db, key }) => {
+  assert.deepEqual((await save(base, key, { playerRoleIds: [GUILD_A] })).body.items, [item(GUILD_A, "player")]);
+  for (const list of ["moderatorRoleIds", "adminRoleIds"]) {
+    const { status, body } = await save(base, key, { [list]: [A1, GUILD_A] });
+    assert.deepEqual([status, body.error.code], [400, "invalid_request"], list);
+    assert.match(body.error.message, /@everyone/);
+  }
+  assert.deepEqual(stored(db), [`observer:${GUILD_A}`]);
+}));
 
 // ── Refused requests ─────────────────────────────────────────────────────
 
