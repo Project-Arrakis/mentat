@@ -7,6 +7,7 @@
 // applied to the actual authorization decision, not just a display name.
 import { upsertGuild } from "./database.js";
 import { recordGlobalConsoleRegistrationAttempt, recordUserConsoleRegistrationAttempt } from "./consoleRegistrationRateLimit.js";
+import { controlKeyProblem } from "./consoleControlAuth.js";
 import { validateConsoleUrl } from "./consoleUrlValidation.js";
 import { logInfo, logError } from "./logger.js";
 
@@ -135,7 +136,7 @@ export async function verifyGuildOwnership({ guildId, discordAccessToken }, { fe
 // -- the route handler translates `reason` into the specific, deliberately-
 // vague-on-the-ambiguous-case error copy the design calls for; this
 // function itself never needs to know about HTTP status codes.
-export async function verifyAndRegisterConsole(db, { guildId, discordAccessToken, consoleUrl, adapterToken }, opts = {}) {
+export async function verifyAndRegisterConsole(db, { guildId, discordAccessToken, consoleUrl, adapterToken, controlKey }, opts = {}) {
   // Unchanged from pre-extraction: the global rate-limit check is the very
   // first thing that happens, before any field validation, so a malformed
   // request still counts toward the shared budget (test/consoleRegistration
@@ -149,6 +150,8 @@ export async function verifyAndRegisterConsole(db, { guildId, discordAccessToken
   if (typeof adapterToken !== "string" || adapterToken.length === 0) {
     return { ok: false, reason: "missing_adapter_token" };
   }
+  const keyProblem = controlKeyProblem(controlKey, adapterToken);
+  if (keyProblem) return { ok: false, reason: keyProblem };
 
   const verification = await verifyGuildOwnership({ guildId, discordAccessToken }, opts);
   if (!verification.ok) return verification;
@@ -180,6 +183,7 @@ export async function verifyAndRegisterConsole(db, { guildId, discordAccessToken
     guildName: verification.matchedGuild.name,
     consoleUrl,
     adapterToken,
+    controlKey,
     status: "active"
   });
   logInfo("console_registration.registered", { guildId, discordUserId: verification.discordUserId });

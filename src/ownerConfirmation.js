@@ -220,15 +220,17 @@ export async function resolveConfirmation(client, db, confirmationId, { requesti
     return { outcome: "owner_changed" };
   }
 
-  clearActiveTimer(confirmationId);
-  resolvePendingOwnerConfirmation(confirmationId, { status: "confirmed", guildId: entry.guild_id, guildName: entry.guild_name });
+  // Write first: if this throws, the console must not be told "confirmed".
   upsertGuild(db, {
     guildId: entry.guild_id,
     guildName: entry.guild_name,
     consoleUrl: entry.console_url,
     adapterToken: entry.adapter_token,
+    controlKey: entry.control_key,
     status: "active"
   });
+  clearActiveTimer(confirmationId);
+  resolvePendingOwnerConfirmation(confirmationId, { status: "confirmed", guildId: entry.guild_id, guildName: entry.guild_name });
   logInfo("auto_invite.confirmed", { guildId: entry.guild_id, ownerId: entry.owner_id, confirmationId });
   return { outcome: "confirmed", guildName: entry.guild_name };
 }

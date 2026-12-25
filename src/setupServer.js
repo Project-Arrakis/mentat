@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { logInfo, logError } from "./logger.js";
 import { requireProxySecret, requireProxySecretFailClosed, proxySecretValidFailClosed } from "./proxyAuth.js";
+import { captureConsoleBody, consoleCapabilities, controlKeyProblem, CONTROL_KEY_PROBLEMS } from "./consoleControlAuth.js";
 import { verifyAndRegisterConsole } from "./consoleRegistration.js";
 import { recordGlobalConsoleRegistrationAttempt, recordGlobalConfirmationStatusAttempt } from "./consoleRegistrationRateLimit.js";
 import { stageAutoInviteSession, handleAutoInviteCallback } from "./autoInvite.js";
@@ -199,8 +200,8 @@ export function createSetupServer(config) {
   // doc issue #844.
   app.use(requireProxySecret({ exemptPaths: ["/api/alerts/relay", "/api/status/relay", "/health", "/api/consoles/register", "/api/consoles/auto-invite/callback"], renderError: errorPage }));
 
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
+  app.use(express.json({ verify: captureConsoleBody }));
+  app.use(express.urlencoded({ extended: true, verify: captureConsoleBody }));
   // L3 audit finding (2026-09-08): mentat-link#127's public/js/sand.js is
   // provably static forever (no templated data, per its own header
   // comment), but was being served with no cache lifetime at all -- every
@@ -767,6 +768,14 @@ export function createSetupServer(config) {
     res.json({ ok: true, nextPushSeconds: 90 });
   });
 
+  // GET /api/consoles/capabilities (mentat#519): which console control
+  // features this service has. An older service answers 404. The answer is the
+  // same for every caller, so it needs no signature.
+  app.get("/api/consoles/capabilities", requireProxySecretFailClosed(), (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json(consoleCapabilities());
+  });
+
   // POST /api/consoles/register (mentat#316, hosted-bot OAuth registration
   // design, Task 11) -- Core's console calls this directly (never through
   // the mentat-link reverse proxy, see the requireProxySecret exemption
@@ -791,7 +800,7 @@ export function createSetupServer(config) {
       // `/api/stats/push` (`req.body?.guildId` / `req.body || {}` above) and
       // ensures a malformed-body request still falls through to the normal
       // validation/rate-limit path instead of short-circuiting past it.
-      const { guildId, discordAccessToken, consoleUrl, adapterToken } = req.body || {};
+      const { guildId, discordAccessToken, consoleUrl, adapterToken, controlKey } = req.body || {};
       // Layer 2 audit finding (QA hat): config.fetchImpl wasn't forwarded
       // here even though it already is for the OLD /setup portal routes in
       // this same file (see fetchImpl at the top of createSetupServer) --
@@ -800,7 +809,7 @@ export function createSetupServer(config) {
       // verifyGuildOwnership()'s own `fetchImpl = globalThis.fetch`
       // default), but without this a test could never mock Discord's API
       // to exercise this route's success/rejection paths end to end.
-      const result = await verifyAndRegisterConsole(db, { guildId, discordAccessToken, consoleUrl, adapterToken }, { lookupImpl: config.lookupImpl, fetchImpl: config.fetchImpl });
+      const result = await verifyAndRegisterConsole(db, { guildId, discordAccessToken, consoleUrl, adapterToken, controlKey }, { lookupImpl: config.lookupImpl, fetchImpl: config.fetchImpl });
       if (!result.ok) {
         // mentat#328: an invalid_console_url rejection is a 400 (the
         // request itself is malformed/unsafe), never a 403 -- unlike every
@@ -810,6 +819,8 @@ export function createSetupServer(config) {
         if (result.reason === "invalid_console_url") {
           return res.status(400).json({ error: result.message });
         }
+        const keyProblem = CONTROL_KEY_PROBLEMS[result.reason];
+        if (keyProblem) return res.status(keyProblem.status).json({ error: keyProblem.error });
         const status = result.reason === "rate_limited" ? 429 : result.reason === "discord_unreachable" ? 502 : 403;
         // Minor finding (Layer 3 integration review): match the existing
         // Retry-After precedent 2 routes up (/api/stats/push, above) and in
@@ -821,7 +832,7 @@ export function createSetupServer(config) {
         }
         return res.status(status).json({ error: "Could not verify you own that Discord server -- please try connecting again." });
       }
-      return res.status(200).json({ ok: true });
+      return res.status(200).json(controlKey === undefined ? { ok: true } : { ok: true, controlKeyAccepted: true });
     } catch (err) {
       logError("console_registration.route_error", err, {});
       return res.status(500).json({ error: "Registration failed unexpectedly." });
@@ -849,13 +860,15 @@ export function createSetupServer(config) {
         return res.status(429).json({ error: "rate_limited" });
       }
 
-      const { consoleUrl, adapterToken } = req.body || {};
+      const { consoleUrl, adapterToken, controlKey } = req.body || {};
       if (typeof consoleUrl !== "string" || consoleUrl.length === 0) {
         return res.status(400).json({ error: "consoleUrl is required" });
       }
       if (typeof adapterToken !== "string" || adapterToken.length === 0) {
         return res.status(400).json({ error: "adapterToken is required" });
       }
+      const keyProblem = CONTROL_KEY_PROBLEMS[controlKeyProblem(controlKey, adapterToken)];
+      if (keyProblem) return res.status(keyProblem.status).json({ error: keyProblem.error });
 
       // mentat#328: reject a consoleUrl that resolves to a private,
       // loopback, or link-local/metadata address before it's ever staged --
@@ -864,11 +877,11 @@ export function createSetupServer(config) {
       // throws with a caller-safe message on rejection.
       let state;
       try {
-        state = await stageAutoInviteSession({ consoleUrl, adapterToken }, { lookupImpl: config.lookupImpl });
+        state = await stageAutoInviteSession({ consoleUrl, adapterToken, controlKey }, { lookupImpl: config.lookupImpl });
       } catch (err) {
         return res.status(400).json({ error: err.message });
       }
-      return res.status(200).json({ state });
+      return res.status(200).json(controlKey === undefined ? { state } : { state, controlKeyAccepted: true });
     } catch (err) {
       logError("auto_invite.start_route_error", err, {});
       return res.status(500).json({ error: "Could not start the connection." });

@@ -1,0 +1,158 @@
+// Authentication for signed console control requests (mentat#519).
+//
+// The key is a separate per-guild credential, not derived from the adapter
+// token: the console mints it, delivers it once inside a registration, and
+// afterwards only ever sends signatures made with it. A console registered
+// before this existed has no key and must register once more.
+import { getConsoleControlKey, consumeConsoleControlNonce } from "./database.js";
+import { CONTROL_HEADERS, parseControlKey, signControlRequest } from "./consoleControlSignature.js";
+import { requireProxySecretFailClosed } from "./proxyAuth.js";
+import { constantTimeStringsEqual, isEncryptionConfigured } from "./secretsCrypto.js";
+import { logError, logInfo } from "./logger.js";
+
+const MAX_CLOCK_SKEW_SECONDS = 120;
+const RATE_WINDOW_MS = 60 * 1000;
+const GUILD_MAX_PER_WINDOW = 10;
+const GLOBAL_MAX_PER_WINDOW = 300;
+
+const GUILD_ID_PATTERN = /^\d{17,20}$/;
+const TIMESTAMP_PATTERN = /^\d{1,12}$/;
+const NONCE_PATTERN = /^[A-Za-z0-9_-]{22}$/; // 16 bytes
+const SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{43}$/; // 32 bytes
+
+// Signed against when the guild has no key, so an unknown guild costs the same
+// work as a wrong signature.
+const NO_KEY = Buffer.alloc(32);
+
+// A control key is only ever stored encrypted. A missing, unreadable or
+// malformed encryption key means the feature is unavailable.
+export function controlKeyStorageAvailable() {
+  try {
+    return isEncryptionConfigured();
+  } catch (err) {
+    logError("console_control.encryption_key_unusable", err);
+    return false;
+  }
+}
+
+// Checks the optional controlKey of a registration before anything is stored.
+// Returns null when it is absent or acceptable, otherwise the rejection reason.
+export function controlKeyProblem(controlKey, adapterToken) {
+  if (controlKey === undefined) return null;
+  if (!parseControlKey(controlKey) || controlKey === adapterToken) return "invalid_control_key";
+  return controlKeyStorageAvailable() ? null : "control_key_unavailable";
+}
+
+export const CONTROL_KEY_PROBLEMS = Object.freeze({
+  invalid_control_key: { status: 400, error: "controlKey must be 32 random bytes in unpadded base64url, different from adapterToken." },
+  control_key_unavailable: { status: 503, error: "This service cannot store a control key right now. Nothing was registered." }
+});
+
+export function consoleCapabilities() {
+  const available = controlKeyStorageAvailable();
+  return {
+    contract: 1,
+    features: available ? ["control.v1"] : [],
+    control: {
+      available,
+      signature: "v1",
+      // The key travels only inside a registration. A console that holds none
+      // has to register again, once.
+      keyDelivery: "registration",
+      withoutKey: "register_again"
+    }
+  };
+}
+
+// body-parser `verify` hook: keeps the exact bytes the signature covers.
+export function captureConsoleBody(req, _res, bytes) {
+  if (req.originalUrl.startsWith("/api/consoles/")) req.rawBody = bytes;
+}
+
+function hasUnreadBody(req) {
+  const declared = req.headers["transfer-encoding"] !== undefined || Number(req.headers["content-length"] || 0) > 0;
+  return declared && req.rawBody === undefined;
+}
+
+function createWindowCounter(max, now) {
+  let windows = new Map();
+  let nextSweep = 0;
+  return function retryAfterSeconds(key) {
+    const time = now();
+    if (time >= nextSweep) {
+      windows = new Map([...windows].filter(([, entry]) => entry.resetAt > time));
+      nextSweep = time + RATE_WINDOW_MS;
+    }
+    let entry = windows.get(key);
+    if (!entry || entry.resetAt <= time) {
+      entry = { count: 0, resetAt: time + RATE_WINDOW_MS };
+      windows.set(key, entry);
+    }
+    entry.count += 1;
+    return entry.count > max ? Math.ceil((entry.resetAt - time) / 1000) : 0;
+  };
+}
+
+// Returns the middleware chain for a route with a :guildId parameter. On
+// success req.consoleControl.guildId is the authenticated guild; a handler must
+// act on that guild only and ignore any guild id in the body.
+//
+// Create it once per server, so every signed route shares the same limits.
+export function createConsoleControlAuth(db, { now = Date.now } = {}) {
+  const globalLimit = createWindowCounter(GLOBAL_MAX_PER_WINDOW, now);
+  const guildLimit = createWindowCounter(GUILD_MAX_PER_WINDOW, now);
+
+  const fail = (res, status, code, message) => res.status(status).json({ error: { code, message } });
+  const unavailable = (res) => fail(res, 503, "unavailable", "Console control is unavailable right now.");
+  const limited = (res, seconds) => {
+    res.set("Retry-After", String(seconds));
+    return fail(res, 429, "rate_limited", "Too many requests.");
+  };
+  // The caller always gets the same answer; the reason goes to the log only.
+  const unauthorized = (res, reason, guildId) => {
+    logInfo("console_control.rejected", { reason, guildId });
+    return fail(res, 401, "unauthorized", "Unauthorized.");
+  };
+
+  function verify(req, res, next) {
+    // No guild in this bucket: it bounds unauthenticated work and cannot be
+    // aimed at one guild.
+    const globalWait = globalLimit("all");
+    if (globalWait) return limited(res, globalWait);
+    if (!controlKeyStorageAvailable()) return unavailable(res);
+
+    const guildId = String(req.params.guildId);
+    const timestamp = req.get(CONTROL_HEADERS.timestamp) || "";
+    const nonce = req.get(CONTROL_HEADERS.nonce) || "";
+    const signature = req.get(CONTROL_HEADERS.signature) || "";
+    if (!GUILD_ID_PATTERN.test(guildId)) return unauthorized(res, "malformed");
+    if (!TIMESTAMP_PATTERN.test(timestamp) || !NONCE_PATTERN.test(nonce) || !SIGNATURE_PATTERN.test(signature) || hasUnreadBody(req)) {
+      return unauthorized(res, "malformed", guildId);
+    }
+
+    try {
+      const key = getConsoleControlKey(db, guildId);
+      const expected = signControlRequest(key || NO_KEY, {
+        method: req.method, path: req.originalUrl, guildId, timestamp, nonce, body: req.rawBody
+      });
+      const matches = constantTimeStringsEqual(signature, expected);
+      if (!key) return unauthorized(res, "no_key", guildId);
+      if (!matches) return unauthorized(res, "bad_signature", guildId);
+      if (Math.abs(now() / 1000 - Number(timestamp)) > MAX_CLOCK_SKEW_SECONDS) return unauthorized(res, "stale", guildId);
+      if (!consumeConsoleControlNonce(db, { guildId, nonce, nowMs: now() })) return unauthorized(res, "replay", guildId);
+    } catch (err) {
+      logError("console_control.verify_failed", err, { guildId });
+      return unavailable(res);
+    }
+
+    // Counted only for an authenticated, first-time request, so nobody else
+    // can use up a guild's quota.
+    const guildWait = guildLimit(guildId);
+    if (guildWait) return limited(res, guildWait);
+
+    req.consoleControl = { guildId };
+    next();
+  }
+
+  return [requireProxySecretFailClosed(), verify];
+}
