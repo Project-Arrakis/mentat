@@ -1,24 +1,27 @@
 // Console control key, signature, nonce and idempotency storage (mentat#519).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import Database from "better-sqlite3";
 import express from "express";
 import {
   _resetEphemeralStateForTests, consumeConsoleControlNonce, createDatabase, createPendingOwnerConfirmation,
-  getConsoleControlKey, getConsoleIdempotentResult, getGuild, getPendingOwnerConfirmationStatus,
+  getConsoleControlKey, getConsoleControlRegistration, getConsoleIdempotentResult, getGuild, getPendingOwnerConfirmationStatus,
   saveConsoleIdempotentResult, upsertGuild
 } from "../src/database.js";
 import { captureConsoleBody, createConsoleControlAuth } from "../src/consoleControlAuth.js";
 import { CONTROL_HEADERS, controlStringToSign, parseControlKey, signControlRequest } from "../src/consoleControlSignature.js";
 import { resetConsoleRegistrationRateLimiterForTests } from "../src/consoleRegistrationRateLimit.js";
 import { handleGuildDelete } from "../src/onboarding.js";
-import { resolveConfirmation } from "../src/ownerConfirmation.js";
+import { notifyOwnerOfPendingConfirmation, resolveConfirmation } from "../src/ownerConfirmation.js";
 import { createSetupServer } from "../src/setupServer.js";
 import { _resetKEKCacheForTests, _resetKeyCacheForTests } from "../src/secretsCrypto.js";
+import { rotateKeys } from "../scripts/rotate-keys.js";
 import { runRollback } from "../scripts/rollback-console-control.js";
 
 const GOLDEN = JSON.parse(readFileSync(new URL("./fixtures/console-control-v1.json", import.meta.url), "utf8"));
@@ -28,6 +31,7 @@ const TABLES = ["console_control_keys", "console_control_nonces", "console_idemp
 const GUILD_A = "111111111111111111";
 const GUILD_B = "222222222222222222";
 const UNKNOWN_GUILD = "333333333333333333";
+const KEYLESS_GUILD = "444444444444444444";
 const PROXY = "proxy-value-for-tests";
 const NOW = 1800000000000;
 const newKey = () => randomBytes(32).toString("base64url");
@@ -84,6 +88,7 @@ function register(db, guildId, controlKey, extra = {}) {
 function signedApp(db, clock = { now: NOW }) {
   const app = express();
   app.use(express.json({ verify: captureConsoleBody }));
+  app.use(express.urlencoded({ extended: true }));
   const auth = createConsoleControlAuth(db, { now: () => clock.now });
   app.all("/api/consoles/:guildId/probe", ...auth, (req, res) => res.json({ guildId: req.consoleControl.guildId }));
   return app;
@@ -146,14 +151,16 @@ test("every authentication failure gets the same 401", async () => {
   const db = createDatabase(":memory:");
   const key = newKey();
   register(db, GUILD_A, key);
-  register(db, GUILD_B, undefined); // registered before control keys existed
+  register(db, GUILD_B, newKey());
+  register(db, KEYLESS_GUILD, undefined); // registered before control keys existed
   const change = (fn, options) => { const request = signedRequest(key, options); fn(request); return request; };
   const header = (name, value) => change((r) => { if (value === undefined) delete r.init.headers[name]; else r.init.headers[name] = value; });
   const seconds = NOW / 1000;
 
   const cases = {
     "unknown guild": signedRequest(key, { guildId: UNKNOWN_GUILD }),
-    "guild without a key": signedRequest(key, { guildId: GUILD_B }),
+    "guild without a key": signedRequest(key, { guildId: KEYLESS_GUILD }),
+    "a valid key of another guild": signedRequest(key, { guildId: GUILD_B }),
     "malformed guild id": signedRequest(key, { guildId: "not-a-guild" }),
     "another key": signedRequest(newKey()),
     "the all-zero key for an unknown guild": signedRequest(Buffer.alloc(32).toString("base64url"), { guildId: UNKNOWN_GUILD }),
@@ -163,6 +170,8 @@ test("every authentication failure gets the same 401", async () => {
     "changed body": change((r) => { r.init.body = '{"a":2}'; }),
     "body whitespace": change((r) => { r.init.body = '{"a": 1}'; }),
     "body added to a bodyless signature": change((r) => { r.init.body = "x"; r.init.headers["content-type"] = "text/plain"; }, { body: "" }),
+    "signed body relabelled as a form": change((r) => { r.init.headers["content-type"] = "application/x-www-form-urlencoded"; }),
+    "compressed body": change((r) => { r.init.body = gzipSync(r.init.body); r.init.headers["content-encoding"] = "gzip"; }),
     "changed timestamp": header(CONTROL_HEADERS.timestamp, String(seconds + 1)),
     "changed nonce": header(CONTROL_HEADERS.nonce, randomBytes(16).toString("base64url")),
     "no timestamp": header(CONTROL_HEADERS.timestamp, undefined),
@@ -253,7 +262,10 @@ test("fails closed with 503 when the encryption key, the stored key or the datab
     await expect503("malformed encryption key");
     setEnv({ ACP_SECRETS_KEY: "b".repeat(64) });
     await expect503("key stored under a different encryption key");
+    await expect503("the same, again");
+    assert.equal(db.prepare("SELECT count(*) FROM secret_access_log WHERE event = 'decrypt_failed'").pluck().get(), 1, "one audit row, not one per request");
     setEnv({ ACP_SECRETS_KEY: "a".repeat(64) });
+    register(db, GUILD_A, key);
     db.exec("DROP TABLE console_control_nonces");
     await expect503("nonce table missing");
     db.close();
@@ -285,13 +297,17 @@ test("a guild is limited to 10 requests a minute, and only its own requests coun
   });
 });
 
-test("a global limit bounds unauthenticated requests", async () => {
+test("failed requests are limited, but can never lock out a correctly signed one", async () => {
   const db = createDatabase(":memory:");
-  await withServer(signedApp(db), async (base) => {
-    const request = signedRequest(newKey(), { method: "GET", body: "" });
-    for (let i = 0; i < 300; i += 1) assert.equal((await send(base, request)).status, 401);
-    assert.equal((await send(base, request)).status, 429);
-  });
+  const key = newKey();
+  register(db, GUILD_A, key);
+  const logs = await captureLogs(() => withServer(signedApp(db), async (base) => {
+    const bad = signedRequest(newKey(), { method: "GET", body: "" });
+    for (let i = 0; i < 300; i += 1) assert.equal((await send(base, bad)).status, 401);
+    assert.equal((await send(base, bad)).status, 429);
+    assert.equal((await send(base, signedRequest(key))).status, 200);
+  }));
+  assert.equal(logs.split("console_control.rejected").length - 1, 300, "limited requests are not logged");
 });
 
 test("neither key, signature, nonce nor adapter token reaches a log line", async () => {
@@ -343,7 +359,14 @@ test("a new registration replaces the key; one without a key removes it; a suspe
   assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(second));
 
   register(db, GUILD_A, undefined);
-  assert.equal(getConsoleControlKey(db, GUILD_A), undefined);
+  assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(second), "the same console and token, for example the setup form sent again");
+
+  for (const changed of [{ adapterToken: "other" }, { consoleUrl: "https://other.test" }]) {
+    register(db, GUILD_A, second);
+    register(db, GUILD_A, undefined, changed);
+    assert.equal(getConsoleControlKey(db, GUILD_A), undefined);
+    assert.equal(db.prepare("SELECT count(*) FROM console_control_keys WHERE guild_id = ?").pluck().get(GUILD_A), 0);
+  }
   assert.deepEqual(getConsoleControlKey(db, GUILD_B), parseControlKey(first), "the other guild is untouched");
 });
 
@@ -359,6 +382,64 @@ test("a key that cannot be stored safely leaves the previous registration as it 
   assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key));
   assert.throws(() => db.prepare("UPDATE console_control_keys SET control_key = 'plain:x'").run(), /CHECK/);
 });
+
+test("a key does not survive a registration written by older code", () => {
+  const db = createDatabase(":memory:");
+  for (const change of ["console_url = 'https://other.test'", "adapter_token = 'enc:v1:other'"]) {
+    register(db, GUILD_A, newKey());
+    assert.ok(getConsoleControlKey(db, GUILD_A));
+    db.prepare(`UPDATE guilds SET ${change} WHERE guild_id = ?`).run(GUILD_A); // what the previous release does
+    assert.equal(getConsoleControlKey(db, GUILD_A), undefined, change);
+  }
+});
+
+test("a handler can tell that the registration changed after the request was verified", () => {
+  const db = createDatabase(":memory:");
+  register(db, GUILD_A, newKey());
+  const verified = getConsoleControlRegistration(db, GUILD_A);
+  assert.equal(getConsoleControlRegistration(db, GUILD_A), verified);
+  register(db, GUILD_A, newKey());
+  assert.notEqual(getConsoleControlRegistration(db, GUILD_A), verified);
+  assert.equal(getConsoleControlRegistration(db, UNKNOWN_GUILD), undefined);
+});
+
+const hasAge = spawnSync("age", ["--version"]).status === 0;
+test("with a KEK: the key is wrapped, survives rotation, and a failed or removing registration leaves no mismatch", { skip: !hasAge && "age is not installed" }, () => withDir((dir) => {
+  const identity = join(dir, "age-identity.txt");
+  execFileSync("age-keygen", ["-o", identity], { stdio: "ignore" });
+  const recipient = readFileSync(identity, "utf8").match(/# public key: (\S+)/)[1];
+  writeFileSync(join(dir, "plain"), randomBytes(32).toString("hex"));
+  execFileSync("age", ["-r", recipient, "-o", join(dir, "kek.age"), join(dir, "plain")]);
+  const saved = { ACP_KEK_FILE: process.env.ACP_KEK_FILE, ACP_AGE_IDENTITY_FILE: process.env.ACP_AGE_IDENTITY_FILE, ACP_KEK_VERSION: process.env.ACP_KEK_VERSION };
+  try {
+    setEnv({ ACP_SECRETS_KEY: undefined, ACP_KEK_FILE: join(dir, "kek.age"), ACP_AGE_IDENTITY_FILE: identity });
+    const dbPath = join(dir, "acp.db");
+    const key = newKey();
+    const wrapped = (db) => db.prepare("SELECT count(*) FROM secret_keys WHERE table_name = 'console_control_keys'").pluck().get();
+    let db = createDatabase(dbPath);
+    register(db, GUILD_A, key);
+    assert.match(db.prepare("SELECT control_key FROM console_control_keys").pluck().get(), /^enc:v2:/);
+    assert.equal(wrapped(db), 1);
+    db.exec("CREATE TRIGGER broken BEFORE UPDATE ON console_control_keys BEGIN SELECT RAISE(ABORT, 'disk'); END");
+    assert.throws(() => register(db, GUILD_A, newKey()), /disk/);
+    db.exec("DROP TRIGGER broken");
+    db.close();
+    db = createDatabase(dbPath);
+    assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key), "the old wrapped key is back after a failed write");
+    db.close();
+
+    const rotated = rotateKeys({ db: dbPath, dir, dryRun: false });
+    assert.equal(rotated.failed, 0);
+    setEnv({ ACP_KEK_FILE: rotated.newKekPath, ACP_KEK_VERSION: String(rotated.toVersion) });
+    db = createDatabase(dbPath);
+    assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key));
+    register(db, GUILD_A, undefined, { adapterToken: "other" });
+    assert.equal(wrapped(db), 0);
+    db.close();
+  } finally {
+    setEnv(saved);
+  }
+}));
 
 // ── Idempotency storage ──────────────────────────────────────────────────
 
@@ -461,6 +542,51 @@ test("owner confirmation stores the key, and is not reported confirmed if it can
   assert.deepEqual(getPendingOwnerConfirmationStatus("c"), { status: "confirmed", guildId: GUILD_A, guildName: "G" });
 });
 
+test("a declined or missed confirmation does not make the bot leave a guild that is already connected", async (t) => {
+  for (const connected of [true, false]) {
+    for (const how of ["deny", "timeout"]) {
+      _resetEphemeralStateForTests();
+      const db = createDatabase(":memory:");
+      if (connected) register(db, GUILD_A, undefined);
+      let left = 0;
+      const client = {
+        guilds: { cache: new Map([[GUILD_A, { ownerId: "o", leave: async () => { left += 1; } }]]) },
+        users: { fetch: async () => ({ send: async () => {} }) }
+      };
+      createPendingOwnerConfirmation({ confirmationId: "c", guildId: GUILD_A, guildName: "G", consoleUrl: "https://console.test", adapterToken: "adapter", ownerId: "o" });
+      if (how === "deny") {
+        await resolveConfirmation(client, db, "c", { requestingUserId: "o", action: "deny" });
+      } else {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        await notifyOwnerOfPendingConfirmation(client, db, { confirmationId: "c", guildId: GUILD_A, guildName: "G", consoleUrl: "https://console.test", ownerId: "o" });
+        t.mock.timers.tick(14 * 60 * 1000 + 59000);
+        t.mock.timers.reset();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal(left, connected ? 0 : 1, `${how}, connected: ${connected}`);
+    }
+  }
+});
+
+test("a malformed or oversized body on a console route gets a plain JSON error", () => withSetupServer(async (base) => {
+  for (const [body, status] of [['{"secret-looking', 400], [JSON.stringify({ a: "x".repeat(200000) }), 413]]) {
+    const logs = await captureLogs(async () => {
+      const res = await fetch(`${base}/api/consoles/${GUILD_A}/roles`, { method: "POST", headers: { "content-type": "application/json", "x-mentat-proxy-secret": PROXY }, body });
+      assert.equal(res.status, status);
+      assert.deepEqual(await res.json(), { error: { code: "invalid_request", message: "The request body could not be read." } });
+    });
+    assert.ok(!logs.includes("secret-looking"));
+  }
+}));
+
+test("an unusable encryption key is logged once, not on every capabilities request", () => withSetupServer(async (base) => {
+  setEnv({ ACP_SECRETS_KEY: "not-hex" });
+  const logs = await captureLogs(async () => {
+    for (let i = 0; i < 3; i += 1) await fetch(`${base}/api/consoles/capabilities`, { headers: { "x-mentat-proxy-secret": PROXY } });
+  });
+  assert.equal(logs.split("console_control.encryption_key_unusable").length - 1, 1);
+}));
+
 // ── Schema: up from v9, re-run, rollback ─────────────────────────────────
 
 function makeV9(dbPath, version = 9) {
@@ -539,4 +665,18 @@ test("rollback refuses a missing file and a database that is not Mentat's", () =
   db.exec("CREATE TABLE unrelated (id INTEGER)");
   db.close();
   await assert.rejects(runRollback(other), /does not look like/);
+}));
+
+test("the rollback command refuses arguments it does not know", () => withDir((dir) => {
+  const dbPath = join(dir, "acp.db");
+  makeV9(dbPath);
+  createDatabase(dbPath).close();
+  const script = new URL("../scripts/rollback-console-control.js", import.meta.url).pathname;
+  for (const args of [["--db", dbPath, "--dryrun"], ["--dry-run", "--db"]]) {
+    const run = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, ACP_DB_PATH: dbPath } });
+    assert.equal(run.status, 1, args.join(" "));
+    assert.match(run.stderr, /Usage/);
+  }
+  assert.deepEqual(readdirSync(dir).filter((name) => name.includes("rollback")), []);
+  assert.ok(existsSync(dbPath));
 }));
