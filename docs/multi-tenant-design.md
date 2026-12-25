@@ -342,7 +342,7 @@ request other than GET, always send a body, `{}` if there is nothing to say.
 Anything else gets 401.
 
 The signed string is these lines joined with `\n`: `v1`, method in upper case, path as
-Mentat receives it (with the query string, if any; avoid one), guild id, timestamp, nonce, lower-case hex SHA-256 of the
+Mentat receives it (with the query string, if any), guild id, timestamp, nonce, lower-case hex SHA-256 of the
 body bytes. `test/fixtures/console-control-v1.json` holds test vectors for both
 implementations.
 
@@ -351,26 +351,25 @@ implementations.
 | Status | Meaning |
 |---|---|
 | 400, 413, 415 `invalid_request` | The body is not valid JSON, is over 100 kB, or has an unknown charset or encoding |
-| 400 `invalid_request` | `consoleUrl` is missing, empty or repeated |
+| 400 `invalid_request` | `consoleUrlHash` is missing, malformed or repeated |
 | 401 `unauthorized` | Unknown guild, guild without a key, bad signature, stale timestamp or used nonce. Always the same answer |
 | 403 | The proxy secret is missing, wrong or not configured |
-| 409 `console_mismatch` | `consoleUrl` is not the URL the server was registered with |
+| 409 `console_mismatch` | The server was registered with another console URL |
 | 429 `rate_limited` | More than 10 correctly signed requests a minute for the guild, or, for requests that fail authentication, more than 300 a minute in total. `Retry-After` is set |
-| 503 `unavailable` | The encryption key or the database cannot be used |
+| 503 `unavailable` | The encryption key, the server's stored control key or the database cannot be used. Checked before the signature |
 
 A retry needs a new nonce, also after 429.
 
 ### Registration read
 
-`GET /api/consoles/:guildId/registration?consoleUrl=...` (mentat#523) tells a
+`GET /api/consoles/:guildId/registration?consoleUrlHash=...` (mentat#523) tells a
 console what this service holds for its server. Capabilities lists it as
 `registration.read`.
 
-`consoleUrl` is required and must be exactly the URL sent with the registration.
-It is in the query because a GET has no body, so the signature covers it. Sign
-the path and query exactly as sent; build it with `URL` and `searchParams`, which
-encode it the same way the proxy does. Any other parameter, and any body, is
-ignored: only the server in the path counts.
+`consoleUrlHash` is required: the lower-case hex SHA-256 of the console URL,
+exactly as sent with the registration. It is a hash because request logs along
+the way keep query strings, and the URL would identify the console there. Any
+other parameter, and any body, is ignored: only the server in the path counts.
 
 ```json
 { "status": "active", "keyMatches": true, "roleMappingHash": "e1b8...", "updatedAt": "2027-01-15T08:00:01.000Z" }
@@ -388,7 +387,8 @@ separate from it. A console that changed its token without registering again
 still reads `active` and `true`, although the bot can no longer reach it.
 
 **After an unregister** the same key and URL read `unregistered` for 30 days,
-and can do nothing else. After that, or as soon as any console registers the
+and can do nothing else. The stored row is deleted at the next start or signed
+request once it has expired. After 30 days, or as soon as any console registers the
 server again, the key gets 401. Only `unregistered` proves the unregister: a wrong
 clock, for example, gives the same 401.
 
@@ -401,5 +401,8 @@ whitespace and with the keys in this order:
 
 Each list holds the role ids as strings, without duplicates, sorted as text and
 not as numbers (`"1000000000000000003"` comes before `"900000000000000001"`). An
-empty tier is `[]`. `roleMappingVectors` in
-`test/fixtures/console-control-v1.json` holds test vectors.
+empty tier is `[]`. Ids are ASCII digits. Mentat's own `owner` rows, which a
+console cannot set, are left out.
+
+`test/fixtures/console-control-v1.json` holds test vectors for both hashes
+(`consoleUrlVectors`, `roleMappingVectors`).

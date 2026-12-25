@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { encryptWithDEK, decryptWithDEK, activeKeyVersion, constantTimeStringsEqual, isEncryptionConfigured } from "./secretsCrypto.js";
-import { parseControlKey } from "./consoleControlSignature.js";
+import { consoleUrlHash, parseControlKey } from "./consoleControlSignature.js";
 
 const SCHEMA_VERSION = 9;
 
@@ -312,7 +312,7 @@ CREATE TABLE IF NOT EXISTS console_idempotency_results (
 
 -- What an unregister leaves behind for 30 days, so the console that
 -- unregistered can still prove it. control_key is that console's key,
--- console_url_hash the lower-case hex SHA-256 of its URL, result_json the answer
+-- console_url_hash the consoleUrlHash() of its URL, result_json the answer
 -- it was given. No foreign key: it must outlive the guild row.
 CREATE TABLE IF NOT EXISTS console_registration_tombstones (
   guild_id TEXT PRIMARY KEY,
@@ -486,6 +486,7 @@ export function createDatabase(dbPath = "./data/acp.db") {
     db.prepare("UPDATE schema_version SET version = ?").run(SCHEMA_VERSION);
   }
 
+  deleteConsoleTombstones(db, "expires_at_ms <= ?", Date.now());
   return db;
 }
 
@@ -842,13 +843,14 @@ export function getConsoleTombstone(db, guildId, nowMs = Date.now()) {
   };
 }
 
-// For the unregister step: call it in the same transaction, before the
-// registration and its control key are removed. Replaces an earlier tombstone.
+// For the unregister step: call it in the same transaction, before the control
+// key is deleted and the guild row's URL and token are blanked. Both must happen,
+// or the old key keeps its full access. Replaces an earlier tombstone.
 export function saveConsoleTombstone(db, { guildId, result, nowMs = Date.now() }) {
   const key = getConsoleControlKey(db, guildId);
   if (!key) throw new Error("Refusing to store a tombstone: the guild has no control key.");
   if (!isEncryptionConfigured()) throw new Error("Refusing to store a console control key without encryption at rest.");
-  const urlHash = createHash("sha256").update(getConsoleRegistration(db, guildId).console_url).digest("hex");
+  const urlHash = consoleUrlHash(getConsoleRegistration(db, guildId).console_url);
   db.prepare(`
     INSERT OR REPLACE INTO console_registration_tombstones
       (guild_id, control_key, console_url_hash, result_json, unregistered_at_ms, expires_at_ms)

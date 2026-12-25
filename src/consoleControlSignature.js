@@ -32,6 +32,13 @@ export function parseControlKey(value) {
   return key.length === CONTROL_KEY_BYTES && key.toString("base64url") === value ? key : null;
 }
 
+// Lower-case hex SHA-256 of the console URL, exactly as it was registered. What
+// a signed GET carries instead of the URL, which would identify the console in
+// request logs.
+export function consoleUrlHash(consoleUrl) {
+  return createHash("sha256").update(consoleUrl).digest("hex");
+}
+
 export function controlStringToSign({ method, path, guildId, timestamp, nonce, body = "" }) {
   const bodyHash = createHash("sha256").update(body).digest("hex");
   return [CONTROL_SIGNATURE_VERSION, method.toUpperCase(), path, guildId, timestamp, nonce, bodyHash].join("\n");

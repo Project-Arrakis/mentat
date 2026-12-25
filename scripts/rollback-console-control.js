@@ -8,8 +8,12 @@
 // feature again from nothing. schema_version is not touched, because the
 // tables never had a version of their own.
 //
-// Effect: every console has to register again to get a new control key. Guild
-// registrations, adapter tokens and role mappings are not touched.
+// Run the newest version of this script you have, before the code goes back: an
+// older one does not know the newer tables and leaves them behind.
+//
+// Effect: every console has to register again to get a new control key. A console
+// that has unregistered can no longer read that it did. Guild registrations,
+// adapter tokens and role mappings are not touched.
 //
 // Stop the bot first. Newer code creates the tables again, empty, on its next
 // start. A backup is written next to the database before anything is dropped;

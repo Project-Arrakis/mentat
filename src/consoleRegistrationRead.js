@@ -6,6 +6,8 @@ import { consoleUrlMatches, controlError, controlUnavailable } from "./consoleCo
 import { roleMappingHash } from "./guildRoles.js";
 import { logError } from "./logger.js";
 
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
 // `control` is req.consoleControl. keyMatches says whether the key that signed
 // this request belongs to the current registration; it is false only when that
 // registration is gone and its tombstone answers.
@@ -33,11 +35,11 @@ export function createRegistrationReadHandler(db) {
   return (req, res) => {
     const { guildId } = req.consoleControl;
     try {
-      const { consoleUrl } = req.query;
-      if (typeof consoleUrl !== "string" || consoleUrl === "") {
-        return controlError(res, 400, "invalid_request", "consoleUrl is required, once, in the query string.");
+      const { consoleUrlHash } = req.query;
+      if (typeof consoleUrlHash !== "string" || !SHA256_PATTERN.test(consoleUrlHash)) {
+        return controlError(res, 400, "invalid_request", "consoleUrlHash is required, once, as 64 lower-case hex digits.");
       }
-      if (!consoleUrlMatches(db, req.consoleControl, consoleUrl)) {
+      if (!consoleUrlMatches(db, req.consoleControl, consoleUrlHash)) {
         return controlError(res, 409, "console_mismatch", "This server is registered with another console URL.");
       }
       return res.json(describeRegistration(db, req.consoleControl));

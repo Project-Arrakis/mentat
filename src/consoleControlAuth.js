@@ -4,11 +4,10 @@
 // token: the console mints it, delivers it once inside a registration, and
 // afterwards only ever sends signatures made with it. A console registered
 // before this existed has no key and must register once more.
-import { createHash } from "node:crypto";
 import {
   consumeConsoleControlNonce, getConsoleControlKey, getConsoleControlRegistration, getConsoleRegistration, getConsoleTombstone
 } from "./database.js";
-import { CONTROL_HEADERS, parseControlKey, signControlRequest } from "./consoleControlSignature.js";
+import { CONTROL_HEADERS, consoleUrlHash, parseControlKey, signControlRequest } from "./consoleControlSignature.js";
 import { requireProxySecretFailClosed } from "./proxyAuth.js";
 import { constantTimeStringsEqual, isEncryptionConfigured } from "./secretsCrypto.js";
 import { logError, logInfo } from "./logger.js";
@@ -119,12 +118,13 @@ export function controlUnavailable(res) {
   return controlError(res, 503, "unavailable", "Console control is unavailable right now.");
 }
 
-// Whether `consoleUrl` is, character for character, the URL the guild was
-// registered with. `control` is req.consoleControl. Every signed route checks
-// this and answers a difference with 409 console_mismatch.
-export function consoleUrlMatches(db, { guildId, unregistered }, consoleUrl) {
-  if (unregistered) return createHash("sha256").update(consoleUrl).digest("hex") === unregistered.consoleUrlHash;
-  return getConsoleRegistration(db, guildId)?.console_url === consoleUrl;
+// Whether `hash` is the consoleUrlHash() of the URL the guild is, or before its
+// unregister was, registered with. `control` is req.consoleControl. Every signed
+// route checks this and answers a difference with 409 console_mismatch.
+export function consoleUrlMatches(db, { guildId, unregistered }, hash) {
+  if (unregistered) return hash === unregistered.consoleUrlHash;
+  const registration = getConsoleRegistration(db, guildId);
+  return registration !== undefined && hash === consoleUrlHash(registration.console_url);
 }
 
 // Create it once per server, so every signed route shares the same limits. The
