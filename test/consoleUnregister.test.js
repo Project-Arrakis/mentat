@@ -38,7 +38,7 @@ function unregisterRequest(key, { guildId = GUILD_A, idempotencyKey = randomUUID
     guildId, timestamp: nowSeconds(), path: `/api/consoles/${guildId}/unregister`,
     body: rawBody ?? JSON.stringify({ consoleUrl: CONSOLE_URL, reason: "console_disable", ...body }), ...rest
   });
-  if (idempotencyKey !== undefined) request.init.headers["idempotency-key"] = idempotencyKey;
+  if (idempotencyKey !== null) request.init.headers["idempotency-key"] = idempotencyKey;
   return request;
 }
 async function answer(base, request) {
@@ -58,7 +58,7 @@ function fakeClient(guildIds = [GUILD_A, GUILD_B], { ready = true, leave = async
   const left = [];
   const cache = new Map();
   for (const id of guildIds) {
-    cache.set(id, { id, name: "G", ownerId: OWNER, leave: async () => { left.push(id); await leave(id); cache.delete(id); } });
+    cache.set(id, { id, name: "G", ownerId: OWNER, roles: { cache: new Map() }, leave: async () => { left.push(id); await leave(id); cache.delete(id); } });
   }
   return { left, isReady: () => ready, guilds: { cache } };
 }
@@ -233,7 +233,7 @@ test("capabilities lists unregister", () => withSetupServer(async (base) => {
 test("a malformed request gets 400 and changes nothing", () => withRegistered(async ({ base, db, key }) => {
   const before = state(db);
   const bad = [
-    { idempotencyKey: undefined }, { idempotencyKey: "short" }, { idempotencyKey: "a".repeat(129) }, { idempotencyKey: `${"a".repeat(20)} b` },
+    { idempotencyKey: null }, { idempotencyKey: "short" }, { idempotencyKey: "a".repeat(129) }, { idempotencyKey: `${"a".repeat(20)} b` },
     { rawBody: "[]" }, { body: { consoleUrl: undefined } }, { body: { consoleUrl: 1 } }, { body: { reason: "because" } }, { body: { leaveGuild: "false" } }
   ];
   for (const options of bad) {
