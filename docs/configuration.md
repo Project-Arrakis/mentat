@@ -564,6 +564,7 @@ In multi-tenant mode:
 | `POST /api/consoles/register` | In-console registration API — called directly by the Dune Docker Console's "Connect to hosted bot" button, never through the portal; independently re-verifies Discord guild ownership before registering |
 | `GET /api/consoles/capabilities` | Which console control features this service has (needs the proxy secret); see [Console control requests](multi-tenant-design.md#console-control-requests) |
 | `GET /api/consoles/:guildId/registration` | What this service holds for a console's server (signed by that console); see [Registration read](multi-tenant-design.md#registration-read) |
+| `PUT /api/consoles/:guildId/roles` | Replaces the role mapping of a console's server (signed by that console); see [Role mapping](multi-tenant-design.md#role-mapping) |
 | `GET /health` | Setup server health check |
 
 ### Database Schema

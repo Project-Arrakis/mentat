@@ -73,6 +73,17 @@
       "body": "",
       "stringToSign": "v1\nGET\n/api/consoles/111111111111111111/registration?consoleUrlHash=f47ee163450d92bc066d44cf1a74c2fe6aa0e0044a45967a570f9f5c5c108361\n111111111111111111\n1800000004\nICEiIyQlJicoKSorLC0uLw\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "signature": "Ktal2Fpp110N0R2Ka4hInoy4qvL-BmRfJUwAjWfD1tE"
+    },
+    {
+      "name": "role mapping",
+      "method": "PUT",
+      "path": "/api/consoles/111111111111111111/roles",
+      "guildId": "111111111111111111",
+      "timestamp": "1800000005",
+      "nonce": "MDEyMzQ1Njc4OTo7PD0-Pw",
+      "body": "{\"consoleUrl\":\"https://console.example\",\"playerRoleIds\":[\"900000000000000001\"],\"moderatorRoleIds\":[\"900000000000000002\"],\"adminRoleIds\":[\"1000000000000000003\"]}",
+      "stringToSign": "v1\nPUT\n/api/consoles/111111111111111111/roles\n111111111111111111\n1800000005\nMDEyMzQ1Njc4OTo7PD0-Pw\n030d3daa546e7e97e7ac8c4b364bea5fb85b6c29a1590ceb29ae09cf394a364e",
+      "signature": "pOXi76l8r_XGH0JZGp4JzIgIlWfElDySzpztNt0p2Qk"
     }
   ],
   "consoleUrlVectors": [

@@ -7,6 +7,7 @@ import { logInfo, logError } from "./logger.js";
 import { requireProxySecret, requireProxySecretFailClosed, proxySecretValidFailClosed } from "./proxyAuth.js";
 import { captureConsoleBody, consoleCapabilities, controlKeyProblem, createConsoleControlAuth, CONTROL_KEY_PROBLEMS } from "./consoleControlAuth.js";
 import { createRegistrationReadHandler } from "./consoleRegistrationRead.js";
+import { createRolesHandler } from "./consoleRoles.js";
 import { createUnregisterHandler } from "./consoleUnregister.js";
 import { verifyAndRegisterConsole } from "./consoleRegistration.js";
 import { recordGlobalConsoleRegistrationAttempt, recordGlobalConfirmationStatusAttempt } from "./consoleRegistrationRateLimit.js";
@@ -791,6 +792,8 @@ export function createSetupServer(config) {
   const controlAuth = createConsoleControlAuth(db);
   app.get("/api/consoles/:guildId/registration", ...controlAuth({ allowUnregistered: true }), createRegistrationReadHandler(db));
   app.post("/api/consoles/:guildId/unregister", ...controlAuth({ allowUnregistered: true }), createUnregisterHandler(db, { client: config.discordClient }));
+  // Not the POST on the same path further down, which older consoles use.
+  app.put("/api/consoles/:guildId/roles", ...controlAuth(), createRolesHandler(db, { client: config.discordClient }));
 
   // POST /api/consoles/register (mentat#316, hosted-bot OAuth registration
   // design, Task 11) -- Core's console calls this directly (never through

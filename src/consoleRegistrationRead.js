@@ -1,9 +1,9 @@
 // GET /api/consoles/:guildId/registration (mentat#523): what this service holds
 // for the signing console's server. Contract: docs/multi-tenant-design.md,
 // "Registration read".
-import { getConsoleRegistration, getGuildRoleIds } from "./database.js";
+import { getConsoleRegistration } from "./database.js";
 import { consoleUrlMatches, controlError, controlUnavailable } from "./consoleControlAuth.js";
-import { roleMappingHash } from "./guildRoles.js";
+import { storedRoleMappingHash } from "./guildRoles.js";
 import { logError } from "./logger.js";
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -22,11 +22,7 @@ function describeRegistration(db, { guildId, unregistered }) {
   return {
     status,
     keyMatches: true,
-    roleMappingHash: roleMappingHash({
-      playerRoleIds: getGuildRoleIds(db, guildId, "observer"),
-      moderatorRoleIds: getGuildRoleIds(db, guildId, "moderator"),
-      adminRoleIds: getGuildRoleIds(db, guildId, "admin")
-    }),
+    roleMappingHash: storedRoleMappingHash(db, guildId),
     updatedAt: new Date(`${updatedAt.replace(" ", "T")}Z`).toISOString() // SQLite's datetime('now') is UTC
   };
 }

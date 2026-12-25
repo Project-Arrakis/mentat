@@ -14,7 +14,7 @@
 //   - findRoleTierConflict(): read-only, no DB writes.
 //   - applyGuildRoleMapping(): the write side.
 import { createHash } from "node:crypto";
-import { addGuildRole, removeGuildRole, getGuildRoles } from "./database.js";
+import { addGuildRole, removeGuildRole, getGuildRoles, getGuildRoleIds } from "./database.js";
 
 const TIERS = ["admin", "moderator", "observer"];
 
@@ -171,24 +171,28 @@ export function replaceGuildRoleMapping(db, guildId, { adminRoleIds = [], modera
       return;
     }
 
-    const submittedByTier = {
-      admin: new Set(adminRoleIds),
-      moderator: new Set(moderatorRoleIds),
-      observer: new Set(observerRoleIds)
-    };
-    for (const row of existingRoles) {
-      if (row.role_type === "owner") continue;
-      if (!submittedByTier[row.role_type]?.has(row.role_id)) {
-        removeGuildRole(db, guildId, row.role_type, row.role_id);
-      }
-    }
-    for (const [tier, roleId] of flattenSubmission({ adminRoleIds, moderatorRoleIds, observerRoleIds })) {
-      addGuildRole(db, guildId, tier, roleId);
-    }
+    writeRoleMapping(db, guildId, { adminRoleIds, moderatorRoleIds, observerRoleIds }, existingRoles);
     result = { ok: true };
   });
   run();
   return result;
+}
+
+// writeRoleMapping: makes the stored mapping exactly the submitted one and
+// returns the rows it removed. Legacy "owner" rows stay. Call it in a transaction,
+// after findRoleTierConflict().
+export function writeRoleMapping(db, guildId, { adminRoleIds, moderatorRoleIds, observerRoleIds }, existingRoles = getGuildRoles(db, guildId)) {
+  const submittedByTier = {
+    admin: new Set(adminRoleIds),
+    moderator: new Set(moderatorRoleIds),
+    observer: new Set(observerRoleIds)
+  };
+  const removed = existingRoles.filter((row) => row.role_type !== "owner" && !submittedByTier[row.role_type]?.has(row.role_id));
+  for (const row of removed) removeGuildRole(db, guildId, row.role_type, row.role_id);
+  for (const [tier, roleId] of flattenSubmission({ adminRoleIds, moderatorRoleIds, observerRoleIds })) {
+    addGuildRole(db, guildId, tier, roleId);
+  }
+  return removed;
 }
 
 // roleMappingHash (mentat#523): lets a console and this service compare a role
@@ -203,4 +207,13 @@ export function roleMappingHash({ playerRoleIds, moderatorRoleIds, adminRoleIds 
     adminRoleIds: list(adminRoleIds), moderatorRoleIds: list(moderatorRoleIds), playerRoleIds: list(playerRoleIds)
   });
   return createHash("sha256").update(canonical).digest("hex");
+}
+
+// The hash of what is stored for a guild, without legacy "owner" rows.
+export function storedRoleMappingHash(db, guildId) {
+  return roleMappingHash({
+    playerRoleIds: getGuildRoleIds(db, guildId, "observer"),
+    moderatorRoleIds: getGuildRoleIds(db, guildId, "moderator"),
+    adminRoleIds: getGuildRoleIds(db, guildId, "admin")
+  });
 }
