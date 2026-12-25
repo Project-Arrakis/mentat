@@ -1,7 +1,9 @@
 import Database from "better-sqlite3";
+import { createHash } from "node:crypto";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { encryptWithDEK, decryptWithDEK, activeKeyVersion, constantTimeStringsEqual } from "./secretsCrypto.js";
+import { encryptWithDEK, decryptWithDEK, activeKeyVersion, constantTimeStringsEqual, isEncryptionConfigured } from "./secretsCrypto.js";
+import { parseControlKey } from "./consoleControlSignature.js";
 
 const SCHEMA_VERSION = 9;
 
@@ -266,6 +268,46 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_service_applications_pending
 -- index with it). No FK; losing rows means in-flight applications
 -- disappear and applicants would need to re-apply -- acceptable, no
 -- in-game state depends on it.
+
+-- console_control_keys / console_control_nonces / console_idempotency_results
+-- (mentat#519): signed console control requests. New tables only, so like the
+-- goals tables above they need NO SCHEMA_VERSION bump: db.exec(SCHEMA) creates
+-- them on every start, whatever the version. v10 stays reserved for mentat#446
+-- and v11 for the goal provenance columns; bumping past them here would make
+-- their "version < N" steps skip. Rollback: scripts/rollback-console-control.js.
+
+-- The CHECK refuses the "plain:" form that encryptColumn() falls back to when
+-- no encryption key is configured.
+CREATE TABLE IF NOT EXISTS console_control_keys (
+  guild_id TEXT PRIMARY KEY REFERENCES guilds(guild_id) ON DELETE CASCADE,
+  control_key TEXT NOT NULL CHECK (control_key LIKE 'enc:%'),
+  -- The registration the key came with (registrationRef()). A key whose guild
+  -- row has since changed is ignored: older code, run after a rollback, can
+  -- register another console without knowing about this table.
+  registration_ref TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- No foreign key on the next two: a used nonce and a stored result must
+-- outlive the registration they belong to.
+CREATE TABLE IF NOT EXISTS console_control_nonces (
+  guild_id TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, nonce)
+);
+CREATE INDEX IF NOT EXISTS idx_console_control_nonces_expiry ON console_control_nonces(expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS console_idempotency_results (
+  guild_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, idempotency_key)
+);
 `;
 
 // ── Schema hardening (v7): what's NOT in the schema above, and why ──────
@@ -628,7 +670,19 @@ export function getGuild(db, guildId) {
   return { ...row, adapter_token: decryptColumn(db, "guilds", guildId, "adapter_token", row.adapter_token) };
 }
 
-export function upsertGuild(db, { guildId, guildName, consoleUrl, adapterToken, status = "pending" }) {
+// controlKey (mentat#519): a registration that brings a control key replaces the
+// guild's stored one. One that brings none keeps it only if the console URL and
+// adapter token are unchanged (a status change, the setup form sent again) and
+// otherwise removes it, so a console that is no longer connected cannot sign.
+export function upsertGuild(db, registration) {
+  // One transaction: a failed write leaves the previous registration and its
+  // wrapped keys readable.
+  db.transaction(() => writeGuild(db, registration))();
+}
+
+function writeGuild(db, { guildId, guildName, consoleUrl, adapterToken, status = "pending", controlKey }) {
+  // Read before anything is overwritten.
+  const keptKey = controlKey === undefined ? controlKeyOfSameConsole(db, guildId, consoleUrl, adapterToken) : controlKey;
   const encryptedToken = encryptColumn(db, "guilds", guildId, "adapter_token", adapterToken);
   // Compare against the raw stored row, not the decrypting getGuild(), so
   // an UPDATE vs INSERT decision never depends on successfully decrypting
@@ -656,6 +710,121 @@ export function upsertGuild(db, { guildId, guildName, consoleUrl, adapterToken, 
       VALUES (?)
     `).run(guildId);
   }
+
+  replaceConsoleControlKey(db, guildId, keptKey);
+}
+
+// ── Console control requests (mentat#519) ───────────────────────────────
+const CONTROL_KEY_TABLE = "console_control_keys";
+const CONTROL_KEY_ERROR_TTL_MS = 60 * 1000; // a read error may be temporary
+const CONTROL_NONCE_TTL_MS = 10 * 60 * 1000;
+const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+// Changes with every write of the guild's URL or token, because encrypting the
+// same token twice gives different ciphertext. Undefined for an unknown guild.
+function registrationRef(db, guildId) {
+  const row = db.prepare("SELECT console_url, adapter_token FROM guilds WHERE guild_id = ?").get(guildId);
+  return row && createHash("sha256").update(JSON.stringify([row.console_url, row.adapter_token])).digest("hex");
+}
+
+// The base64url control key to carry over, or undefined. Anything unreadable
+// counts as a different console, so a registration can always overwrite it.
+function controlKeyOfSameConsole(db, guildId, consoleUrl, adapterToken) {
+  try {
+    const key = getConsoleControlKey(db, guildId);
+    const guild = key && getGuild(db, guildId);
+    const same = guild && guild.console_url === consoleUrl && constantTimeStringsEqual(guild.adapter_token, adapterToken);
+    return same ? key.toString("base64url") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Identifies the registration a signed request was verified against. A handler
+// that awaits anything must compare it again inside the transaction that makes
+// its change, or it could act on a console registered in the meantime.
+export function getConsoleControlRegistration(db, guildId) {
+  const row = db.prepare("SELECT registration_ref FROM console_control_keys WHERE guild_id = ?").get(guildId);
+  return row && row.registration_ref === registrationRef(db, guildId) ? row.registration_ref : undefined;
+}
+
+function replaceConsoleControlKey(db, guildId, controlKey) {
+  if (controlKey === undefined) {
+    db.prepare("DELETE FROM console_control_keys WHERE guild_id = ?").run(guildId);
+    db.prepare("DELETE FROM secret_keys WHERE table_name = ? AND row_key = ?").run(CONTROL_KEY_TABLE, guildId);
+    return;
+  }
+  if (!parseControlKey(controlKey)) throw new Error("Refusing to store a malformed console control key.");
+  if (!isEncryptionConfigured()) throw new Error("Refusing to store a console control key without encryption at rest.");
+  db.prepare(`
+    INSERT INTO console_control_keys (guild_id, control_key, registration_ref) VALUES (?, ?, ?)
+    ON CONFLICT (guild_id) DO UPDATE SET
+      control_key = excluded.control_key, registration_ref = excluded.registration_ref, created_at = datetime('now')
+  `).run(guildId, encryptColumn(db, CONTROL_KEY_TABLE, guildId, "control_key", controlKey), registrationRef(db, guildId));
+}
+
+// Decrypted keys (or the decryption error), kept per connection and valid only
+// while the stored ciphertext is unchanged. Without this every request, signed
+// or not, would decrypt and add a secret_access_log row.
+const controlKeyCaches = new WeakMap();
+
+// Returns the guild's 32 key bytes, or undefined if it has none that belongs to
+// its current registration. Throws when a
+// stored key cannot be decrypted; the caller must fail closed.
+export function getConsoleControlKey(db, guildId) {
+  if (!controlKeyCaches.has(db)) controlKeyCaches.set(db, new Map());
+  const cache = controlKeyCaches.get(db);
+  const row = db.prepare("SELECT control_key, registration_ref FROM console_control_keys WHERE guild_id = ?").get(guildId);
+  if (!row || row.registration_ref !== registrationRef(db, guildId)) {
+    cache.delete(guildId);
+    return undefined;
+  }
+  let entry = cache.get(guildId);
+  if (entry?.stored !== row.control_key || (entry.error && Date.now() >= entry.retryAtMs)) {
+    entry = { stored: row.control_key };
+    try {
+      entry.key = parseControlKey(decryptColumn(db, CONTROL_KEY_TABLE, guildId, "control_key", row.control_key));
+      if (!entry.key) throw new Error("The stored console control key is not valid.");
+    } catch (error) {
+      entry.error = error;
+      entry.retryAtMs = Date.now() + CONTROL_KEY_ERROR_TTL_MS;
+    }
+    cache.set(guildId, entry);
+  }
+  if (entry.error) throw entry.error;
+  return entry.key;
+}
+
+// Records a nonce. Returns false if this guild has already used it.
+export function consumeConsoleControlNonce(db, { guildId, nonce, nowMs = Date.now() }) {
+  db.prepare("DELETE FROM console_control_nonces WHERE expires_at_ms <= ?").run(nowMs);
+  return db.prepare(`
+    INSERT INTO console_control_nonces (guild_id, nonce, expires_at_ms) VALUES (?, ?, ?)
+    ON CONFLICT (guild_id, nonce) DO NOTHING
+  `).run(guildId, nonce, nowMs + CONTROL_NONCE_TTL_MS).changes === 1;
+}
+
+// Looks up a stored result: undefined (new key), { conflict: true } (the key
+// was used for a different request) or { statusCode, body } to send again.
+export function getConsoleIdempotentResult(db, { guildId, idempotencyKey, operation, requestHash, nowMs = Date.now() }) {
+  const row = db.prepare(`
+    SELECT * FROM console_idempotency_results WHERE guild_id = ? AND idempotency_key = ? AND expires_at_ms > ?
+  `).get(guildId, idempotencyKey, nowMs);
+  if (!row) return undefined;
+  if (row.operation !== operation || row.request_hash !== requestHash) return { conflict: true };
+  return { statusCode: row.status_code, body: JSON.parse(row.response_json) };
+}
+
+// Look up, change and save in ONE synchronous transaction, with outside effects
+// (such as leaving a guild) after it; then two requests with the same key cannot
+// both run. Throws if the key already has a result, which rolls the change back.
+export function saveConsoleIdempotentResult(db, { guildId, idempotencyKey, operation, requestHash, statusCode, body, nowMs = Date.now() }) {
+  db.prepare("DELETE FROM console_idempotency_results WHERE expires_at_ms <= ?").run(nowMs);
+  db.prepare(`
+    INSERT INTO console_idempotency_results
+      (guild_id, idempotency_key, operation, request_hash, status_code, response_json, expires_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(guildId, idempotencyKey, operation, requestHash, statusCode, JSON.stringify(body), nowMs + IDEMPOTENCY_TTL_MS);
 }
 
 export function getGuildSettings(db, guildId) {
@@ -855,7 +1024,7 @@ function sweepExpiredAutoInviteSessions() {
   }
 }
 
-export function createAutoInviteSession({ state, consoleUrl, adapterToken }) {
+export function createAutoInviteSession({ state, consoleUrl, adapterToken, controlKey }) {
   sweepExpiredAutoInviteSessions();
   if (autoInviteSessions.size >= MAX_AUTO_INVITE_SESSIONS) {
     const oldestState = autoInviteSessions.keys().next().value;
@@ -865,6 +1034,7 @@ export function createAutoInviteSession({ state, consoleUrl, adapterToken }) {
     state,
     console_url: consoleUrl,
     adapter_token: adapterToken,
+    control_key: controlKey,
     createdAtMs: Date.now()
   });
 }
@@ -951,7 +1121,7 @@ function sweepExpiredPendingOwnerConfirmations() {
 // real conflict -- it already ran its side effect (or explicitly didn't,
 // for deny/timeout) and is only lingering for the poll grace window, so it
 // is deliberately excluded from the supersede scan below (`!entry.status`).
-export function createPendingOwnerConfirmation({ confirmationId, guildId, guildName, consoleUrl, adapterToken, ownerId }) {
+export function createPendingOwnerConfirmation({ confirmationId, guildId, guildName, consoleUrl, adapterToken, controlKey, ownerId }) {
   sweepExpiredPendingOwnerConfirmations();
 
   let supersededConfirmationId;
@@ -993,6 +1163,7 @@ export function createPendingOwnerConfirmation({ confirmationId, guildId, guildN
     guild_name: guildName,
     console_url: consoleUrl,
     adapter_token: adapterToken,
+    control_key: controlKey,
     owner_id: ownerId,
     createdAtMs: Date.now()
   });

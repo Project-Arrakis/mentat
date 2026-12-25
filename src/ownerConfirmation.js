@@ -22,7 +22,7 @@
 // effort leave-guild), not just silent lazy expiry the next time something
 // happens to read the entry.
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, SlashCommandBuilder } from "discord.js";
-import { getPendingOwnerConfirmation, resolvePendingOwnerConfirmation, findPendingOwnerConfirmationByGuildId, upsertGuild } from "./database.js";
+import { getPendingOwnerConfirmation, resolvePendingOwnerConfirmation, findPendingOwnerConfirmationByGuildId, getGuildStatus, upsertGuild } from "./database.js";
 import { duneEmbed } from "./embedFormat.js";
 import { logInfo, logError } from "./logger.js";
 
@@ -106,8 +106,12 @@ export function buildConfirmConnectionCommand() {
     .setDescription("Confirm a pending hosted-bot connection request for this server (server owner only).");
 }
 
-async function tryLeaveGuild(client, guildId) {
+// A connected guild stays: a console that is already registered comes through
+// this flow again to get a control key (mentat#519), and a missed DM must not
+// cost it the working connection.
+async function tryLeaveGuild(client, db, guildId) {
   try {
+    if (db && getGuildStatus(db, guildId) === "active") return;
     const guild = client.guilds?.cache?.get(guildId);
     if (guild) await guild.leave();
   } catch (err) {
@@ -115,13 +119,13 @@ async function tryLeaveGuild(client, guildId) {
   }
 }
 
-async function handleOwnerConfirmationTimeout(client, confirmationId) {
+async function handleOwnerConfirmationTimeout(client, db, confirmationId) {
   activeTimers.delete(confirmationId);
   const entry = getPendingOwnerConfirmation(confirmationId);
   if (!entry) return; // already confirmed/denied -- nothing to do
   resolvePendingOwnerConfirmation(confirmationId, { status: "timed_out", guildId: entry.guild_id, guildName: entry.guild_name });
   logInfo("auto_invite.owner_confirmation_timeout", { guildId: entry.guild_id, ownerId: entry.owner_id, confirmationId });
-  await tryLeaveGuild(client, entry.guild_id);
+  await tryLeaveGuild(client, db, entry.guild_id);
 }
 
 // notifyOwnerOfPendingConfirmation: called by autoInvite.js immediately
@@ -131,7 +135,7 @@ async function handleOwnerConfirmationTimeout(client, confirmationId) {
 // available via /confirm-connection rather than treating it as a hard
 // failure -- the pending record itself doesn't care how the owner responds.
 // Always schedules the active timeout regardless of DM outcome.
-export async function notifyOwnerOfPendingConfirmation(client, { confirmationId, guildId, guildName, consoleUrl, ownerId, supersededConfirmationId }) {
+export async function notifyOwnerOfPendingConfirmation(client, { db, confirmationId, guildId, guildName, consoleUrl, ownerId, supersededConfirmationId }) {
   // mentat#346 Layer 2 audit finding: createPendingOwnerConfirmation()
   // now supersedes any existing pending DB entry for this guildId, but
   // that alone doesn't stop the OLD entry's already-scheduled timer (a
@@ -161,7 +165,7 @@ export async function notifyOwnerOfPendingConfirmation(client, { confirmationId,
 
   const timeoutMs = ownerConfirmationTimeoutMs();
   const timer = setTimeout(() => {
-    handleOwnerConfirmationTimeout(client, confirmationId).catch((err) => {
+    handleOwnerConfirmationTimeout(client, db, confirmationId).catch((err) => {
       logError("auto_invite.owner_confirmation_timeout_handler_failed", err, { confirmationId });
     });
   }, timeoutMs);
@@ -192,7 +196,7 @@ export async function resolveConfirmation(client, db, confirmationId, { requesti
     clearActiveTimer(confirmationId);
     resolvePendingOwnerConfirmation(confirmationId, { status: "denied", guildId: entry.guild_id, guildName: entry.guild_name });
     logInfo("auto_invite.owner_denied", { guildId: entry.guild_id, ownerId: entry.owner_id, confirmationId });
-    await tryLeaveGuild(client, entry.guild_id);
+    await tryLeaveGuild(client, db, entry.guild_id);
     return { outcome: "denied" };
   }
 
@@ -220,15 +224,17 @@ export async function resolveConfirmation(client, db, confirmationId, { requesti
     return { outcome: "owner_changed" };
   }
 
-  clearActiveTimer(confirmationId);
-  resolvePendingOwnerConfirmation(confirmationId, { status: "confirmed", guildId: entry.guild_id, guildName: entry.guild_name });
+  // Write first: if this throws, the console must not be told "confirmed".
   upsertGuild(db, {
     guildId: entry.guild_id,
     guildName: entry.guild_name,
     consoleUrl: entry.console_url,
     adapterToken: entry.adapter_token,
+    controlKey: entry.control_key,
     status: "active"
   });
+  clearActiveTimer(confirmationId);
+  resolvePendingOwnerConfirmation(confirmationId, { status: "confirmed", guildId: entry.guild_id, guildName: entry.guild_name });
   logInfo("auto_invite.confirmed", { guildId: entry.guild_id, ownerId: entry.owner_id, confirmationId });
   return { outcome: "confirmed", guildName: entry.guild_name };
 }

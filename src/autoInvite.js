@@ -36,10 +36,10 @@ const DISCORD_FETCH_TIMEOUT_MS = 10000;
 // carries forward whatever was staged here, with no validation of its
 // own). Same gap, and same fix, as consoleRegistration.js's
 // verifyAndRegisterConsole() -- see that file's own #328 comment.
-export async function stageAutoInviteSession({ consoleUrl, adapterToken }, opts = {}) {
+export async function stageAutoInviteSession({ consoleUrl, adapterToken, controlKey }, opts = {}) {
   await validateConsoleUrl(consoleUrl, opts.lookupImpl ? { lookupImpl: opts.lookupImpl } : undefined);
   const state = randomBytes(16).toString("hex");
-  createAutoInviteSession({ state, consoleUrl, adapterToken });
+  createAutoInviteSession({ state, consoleUrl, adapterToken, controlKey });
   return state;
 }
 
@@ -137,6 +137,7 @@ export async function handleAutoInviteCallback(
     guildName: verification.matchedGuild.name,
     consoleUrl: session.console_url,
     adapterToken: session.adapter_token,
+    controlKey: session.control_key,
     ownerId: verification.discordUserId
   });
 

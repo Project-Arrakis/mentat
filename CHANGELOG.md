@@ -6,6 +6,11 @@ change notes under `docs/changes/`.
 
 ## Unreleased
 
+### Added
+
+- **Control key and signed console requests, groundwork for unregister and role sync from the console** (mentat#519). A console can send a `controlKey` with its registration (`POST /api/consoles/register` or `/api/consoles/auto-invite/start`); it is separate from the adapter token, stored only encrypted, and used to sign later requests. New `GET /api/consoles/capabilities` (needs the proxy secret). No signed route exists yet. **Operator notes:** consoles that are already registered keep working and must register once more, with a console version that sends a key, before they can use signed requests. The feature needs at-rest encryption (`ACP_KEK_FILE` or `ACP_SECRETS_KEY`) and `MENTAT_PROXY_SHARED_SECRET`; without them it stays off. A registration from another console, or with another adapter token, that brings no control key removes the guild's stored one. Three new tables are created at start; the schema version stays 9. Rollback: older code ignores them, or run `scripts/rollback-console-control.js`.
+- An auto-invite connection is reported as confirmed only after it has been saved, and a declined or missed owner confirmation no longer makes the bot leave a guild that is already connected.
+
 ### Security
 
 - **`semver` 7.8.5 -> 7.8.6 (transitive via `better-sqlite3` -> `prebuild-install` -> `node-abi`, and dev-only `c8` -> `istanbul-lib-report` -> `make-dir`), GHSA-rfgr-cjwv-66j6 (moderate): ReDoS in range parsing.** Lockfile-only bump (mentat#517); no `package.json` change. Cleared the red `dependency-audit` job of the scheduled Security Gates run. Takes effect on the bot only after the next deploy; not deployed by this change.

@@ -1,0 +1,67 @@
+{
+  "description": "Golden vectors for the console control signature v1. The key is the 32 bytes 00 01 02 ... 1f, a public test value. Bodies are UTF-8.",
+  "signatureVersion": "v1",
+  "headers": {
+    "timestamp": "X-Mentat-Console-Timestamp",
+    "nonce": "X-Mentat-Console-Nonce",
+    "signature": "X-Mentat-Console-Signature"
+  },
+  "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "vectors": [
+    {
+      "name": "GET without a body",
+      "method": "GET",
+      "path": "/api/consoles/111111111111111111/registration",
+      "guildId": "111111111111111111",
+      "timestamp": "1800000000",
+      "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+      "body": "",
+      "stringToSign": "v1\nGET\n/api/consoles/111111111111111111/registration\n111111111111111111\n1800000000\nAAAAAAAAAAAAAAAAAAAAAA\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "JWwwPKFXFX_uqwr66rO3XSfDNzxq1llyt1hrygbk8J8"
+    },
+    {
+      "name": "POST with a JSON body",
+      "method": "POST",
+      "path": "/api/consoles/111111111111111111/unregister",
+      "guildId": "111111111111111111",
+      "timestamp": "1800000001",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "body": "{\"consoleUrl\":\"https://console.example\",\"reason\":\"console_disable\",\"leaveGuild\":true}",
+      "stringToSign": "v1\nPOST\n/api/consoles/111111111111111111/unregister\n111111111111111111\n1800000001\nAAECAwQFBgcICQoLDA0ODw\n13675641ea19ebcfd6c59d176f7eaa910242a2c7f08b053018e065e017969ec1",
+      "signature": "U6lb8VPWtOx9hMiHlUxjyIUm5B5Q7xwVMKK1t3g95as"
+    },
+    {
+      "name": "whitespace in the body is significant",
+      "method": "POST",
+      "path": "/api/consoles/111111111111111111/unregister",
+      "guildId": "111111111111111111",
+      "timestamp": "1800000001",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "body": "{ \"consoleUrl\": \"https://console.example\", \"reason\": \"console_disable\", \"leaveGuild\": true }",
+      "stringToSign": "v1\nPOST\n/api/consoles/111111111111111111/unregister\n111111111111111111\n1800000001\nAAECAwQFBgcICQoLDA0ODw\n44ed6b6bd7c35152ba467b310d38d5ff3aec8cb45baeeeb56060216303ed948d",
+      "signature": "sQleVRMbmdniD3F5GcjI0NJNJQK-GUEKf6UZy79Jt6g"
+    },
+    {
+      "name": "body with non-ASCII text",
+      "method": "PUT",
+      "path": "/api/consoles/111111111111111111/roles",
+      "guildId": "111111111111111111",
+      "timestamp": "1800000002",
+      "nonce": "_____________________w",
+      "body": "{\"note\":\"éü 沙虫\"}",
+      "stringToSign": "v1\nPUT\n/api/consoles/111111111111111111/roles\n111111111111111111\n1800000002\n_____________________w\n332b710c8652c41aff80501ee932e71f378a80811f23192536884e0352e98ab9",
+      "signature": "xQgRyQVopNimo2CiaLHWUy9BXTFNFTY2445s7meD13I"
+    },
+    {
+      "name": "path with a query string",
+      "method": "GET",
+      "path": "/api/consoles/111111111111111111/registration?a=1&b=%20",
+      "guildId": "111111111111111111",
+      "timestamp": "1800000003",
+      "nonce": "EBESExQVFhcYGRobHB0eHw",
+      "body": "",
+      "stringToSign": "v1\nGET\n/api/consoles/111111111111111111/registration?a=1&b=%20\n111111111111111111\n1800000003\nEBESExQVFhcYGRobHB0eHw\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "KjRE9y0E4EhAo_6yL3b664uBfbXa0J-I3Kpv9nebLJE"
+    }
+  ]
+}
