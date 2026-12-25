@@ -593,7 +593,8 @@ test("a malformed or oversized body on a console route gets a plain JSON error",
     ['{"secret-looking', 400, json],
     [JSON.stringify({ a: "x".repeat(200000) }), 413, json],
     ["{}", 415, { "content-type": "application/json; charset=nope" }],
-    ["{}", 415, { ...json, "content-encoding": "nope" }]
+    ["{}", 415, { ...json, "content-encoding": "nope" }],
+    ["not gzip", 400, { ...json, "content-encoding": "gzip" }]
   ];
   const request = (prefix, body, headers) => fetch(`${base}${prefix}/${GUILD_A}/roles`, { method: "POST", headers, body });
   for (const [body, status, headers] of cases) {
