@@ -9,11 +9,14 @@ import express from "express";
 import {
   addGuildRole, createAutoInviteSession, createDatabase, createPendingOwnerConfirmation, getConsoleControlKey,
   getConsoleControlRegistration, getConsoleTombstone, getGuild, getGuildRoles, getGuildStatus, getPendingOwnerConfirmationStatus,
-  setGuildStatsSharingSecret, verifyGuildStatsPushSecret
+  getActiveGuildStatsAggregate, getConsoleIdempotentResult, saveConsoleIdempotentResult, setGuildStatsSharingSecret, upsertGuildStatsSnapshot,
+  verifyGuildStatsPushSecret
 } from "../src/database.js";
 import { captureConsoleBody, createConsoleControlAuth } from "../src/consoleControlAuth.js";
 import { CONTROL_HEADERS, consoleUrlHash, parseControlKey } from "../src/consoleControlSignature.js";
 import { createUnregisterHandler, unregisterConsole } from "../src/consoleUnregister.js";
+import { AdapterClient } from "../src/adapterClient.js";
+import { createGuildConfigResolver } from "../src/guildAdapterConfig.js";
 import { handleAutoInviteCallback } from "../src/autoInvite.js";
 import { verifyAndRegisterConsole } from "../src/consoleRegistration.js";
 import { handleGuildDelete } from "../src/onboarding.js";
@@ -52,15 +55,24 @@ const readRegistration = (base, key, guildId = GUILD_A) => answer(base, signedRe
 
 const results = (body) => Object.fromEntries(body.items.map(({ item, result }) => [item, result]));
 
-// A Discord client that is in the given servers. `leave` replaces what happens
-// when the bot leaves one.
+// A Discord client that is in the given servers. discord.js forgets a server
+// when Discord reports the bot as removed, here just before the request ends.
+// `leave` runs first and can fail or wait.
 function fakeClient(guildIds = [GUILD_A, GUILD_B], { ready = true, leave = async () => {} } = {}) {
   const left = [];
   const cache = new Map();
   for (const id of guildIds) {
-    cache.set(id, { id, name: "G", ownerId: OWNER, roles: { cache: new Map() }, leave: async () => { left.push(id); await leave(id); cache.delete(id); } });
+    cache.set(id, { id, name: "G", ownerId: OWNER, roles: { cache: new Map() } });
   }
-  return { left, isReady: () => ready, guilds: { cache } };
+  const rest = {
+    delete: async (route, { signal }) => {
+      const id = route.replace("/users/@me/guilds/", "");
+      left.push(id);
+      await leave(id, signal);
+      cache.delete(id);
+    }
+  };
+  return { left, isReady: () => ready, guilds: { cache }, rest };
 }
 
 function withRegistered(fn, { client = fakeClient(), ...config } = {}) {
@@ -416,12 +428,14 @@ test("a leave that takes too long is reported as failed", async () => {
   const db = createDatabase(":memory:");
   const key = newKey();
   register(db, GUILD_A, key);
-  const client = fakeClient([GUILD_A], { leave: () => new Promise(() => {}) });
+  let signal;
+  const client = fakeClient([GUILD_A], { leave: (_id, given) => { signal = given; return new Promise(() => {}); } });
   await withServer(unregisterApp(db, { client, leaveTimeoutMs: 30 }), async (base) => {
     await captureLogs(async () => {
       const idempotencyKey = randomUUID();
       const { status, body } = await unregister(base, key, { idempotencyKey });
       assert.deepEqual([status, results(body).bot_membership], [200, "failed"]);
+      assert.equal(signal.aborted, true, "the request is given up, not left waiting in a queue");
       assert.deepEqual((await unregister(base, key, { idempotencyKey })).body, body, "no longer in progress");
     });
   });
@@ -452,6 +466,7 @@ const STEPS = [
 
 test("a write that fails at any step gets 503 and leaves everything as it was, and a retry succeeds", () => withRegistered(async ({ base, db, key, client }) => {
   const confirmationId = fill(db, GUILD_A);
+  upsertGuildStatsSnapshot(GUILD_A, { playersOnline: 1, spiceFields: 1, sietches: 1 });
   const before = state(db);
   const idempotencyKey = randomUUID();
   for (const step of STEPS) {
@@ -473,6 +488,7 @@ test("a write that fails at any step gets 503 and leaves everything as it was, a
   `);
   await captureLogs(async () => { assert.equal((await unregister(base, key, { idempotencyKey })).status, 503); });
   assert.deepEqual([state(db), client.left, getPendingOwnerConfirmationStatus(confirmationId).status], [before, [], "pending"], "commit");
+  assert.equal(getActiveGuildStatsAggregate(db).contributing_guilds, 1, "live stats are still there");
   db.exec("DROP TRIGGER fail");
   const { status, body } = await unregister(base, key, { idempotencyKey });
   assert.deepEqual([status, results(body).registration, results(body).pending_sessions], [200, "revoked", "revoked"]);
@@ -582,15 +598,18 @@ test("a confirmation answered just before is forgotten too, so a late poll does 
   assert.equal(getPendingOwnerConfirmationStatus(confirmationId).status, "not_found");
 }));
 
-// Discord answers only when released.
+// Discord answers only when released. `asked` resolves with the first request.
 function slowDiscord() {
   let release;
+  let onAsked;
+  const asked = new Promise((resolve) => { onAsked = resolve; });
   const released = new Promise((resolve) => { release = resolve; });
   const fetchImpl = async (url) => {
+    onAsked();
     await released;
     return String(url).includes("/oauth2/token") ? { ok: true, json: async () => ({ access_token: "t" }) } : discordFetch(url);
   };
-  return { fetchImpl, release };
+  return { fetchImpl, release, asked };
 }
 
 test("a registration that was waiting for Discord during the unregister is refused", () => withRegistered(async ({ base, db, key }) => {
@@ -617,13 +636,50 @@ test("the setup form that was waiting for Discord during the unregister is refus
       method: "POST", redirect: "manual", headers: { "content-type": "application/json", "x-mentat-proxy-secret": PROXY },
       body: JSON.stringify({ guildId: GUILD_A, accessToken: "t", consoleUrl: CONSOLE_URL, adapterToken: `token-${GUILD_A}` })
     });
-    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    await discord.asked;
     assert.equal((await unregister(base, key)).status, 200);
     discord.release();
     assert.equal((await submitting).status, 409);
     assert.equal(getGuildStatus(db, GUILD_A), "unregistered");
   }, { fetchImpl: discord.fetchImpl });
 });
+
+test("the register route tells a console why its registration was refused", () => {
+  const discord = slowDiscord();
+  return withRegistered(async ({ base, key }) => {
+    const registering = fetch(`${base}/api/consoles/register`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ guildId: GUILD_A, discordAccessToken: "t", consoleUrl: CONSOLE_URL, adapterToken: `token-${GUILD_A}` })
+    });
+    await discord.asked;
+    assert.equal((await unregister(base, key)).status, 200);
+    discord.release();
+    const res = await registering;
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).error, /unregistered/);
+  }, { fetchImpl: discord.fetchImpl });
+});
+
+// ── Bot requests to a console ────────────────────────────────────────────
+
+test("a command, button or link still under way never reaches the host's own console after an unregister", () => withRegistered(async ({ base, db, key }) => {
+  const adapter = { baseUrl: "https://host.test", token: "host-token", timeoutMs: 1000, paths: { logs: "/logs", "write-execute": "/w" }, methods: { logs: "POST", "write-execute": "POST" } };
+  const config = { adapter };
+  const asked = [];
+  const fetchImpl = async (url) => { asked.push(new URL(url).host); return new Response("{}", { headers: { "content-type": "application/json" } }); };
+  const adapterClient = new AdapterClient(config, { fetchImpl, getGuildConfig: createGuildConfigResolver(db, config) });
+  const actor = { userId: OWNER, username: "o", guildId: GUILD_A, channelId: "c", roleIds: [] };
+  await adapterClient.logs(actor, undefined, GUILD_A);
+  assert.equal((await unregister(base, key, { body: { leaveGuild: false } })).status, 200);
+  await assert.rejects(adapterClient.logs(actor, undefined, GUILD_A), /not connected/);
+  await assert.rejects(adapterClient.writeExecute(actor, {}, GUILD_A), /not connected/);
+  await handleGuildDelete(null, { id: GUILD_A, name: "G" }, db);
+  await assert.rejects(adapterClient.logs(actor, undefined, GUILD_A), /not connected/, "suspended");
+  assert.deepEqual(asked, ["console.test"]);
+  // As before: a server that was never registered uses the host's console.
+  await adapterClient.logs({ ...actor, guildId: UNKNOWN_GUILD }, undefined, UNKNOWN_GUILD);
+  assert.equal(asked.at(-1), "host.test");
+}));
 
 // ── Registering again ────────────────────────────────────────────────────
 
@@ -668,6 +724,28 @@ test("a server registered and unregistered again while the bot was leaving keeps
     assert.deepEqual([results(result).bot_membership, key], ["kept", parseControlKey(later)]);
     assert.notEqual(result.unregisterId, body.unregisterId);
   }, { client });
+});
+
+test("Discord reporting the removal during the leave does not disturb the record", () => {
+  let db;
+  const client = fakeClient([GUILD_A], { leave: () => handleGuildDelete(null, { id: GUILD_A, name: "G" }, db) });
+  return withRegistered(async (context) => {
+    db = context.db;
+    const { base, key } = context;
+    const { body } = await unregister(base, key);
+    assert.deepEqual([results(body).bot_membership, getGuildStatus(db, GUILD_A)], ["left", "suspended"]);
+    assert.deepEqual(getConsoleTombstone(db, GUILD_A).result, body);
+    assert.equal((await readRegistration(base, key)).body.status, "unregistered");
+  }, { client });
+});
+
+test("only the newest 20 stored results of a server are kept", () => {
+  const db = createDatabase(":memory:");
+  const save = (guildId, n) => saveConsoleIdempotentResult(db, { guildId, idempotencyKey: `k${n}`, operation: "o", requestHash: "h", statusCode: 200, body: { n } });
+  save(GUILD_B, 0);
+  for (let n = 1; n <= 25; n += 1) save(GUILD_A, n);
+  const found = (guildId, n) => getConsoleIdempotentResult(db, { guildId, idempotencyKey: `k${n}`, operation: "o", requestHash: "h" })?.body.n;
+  assert.deepEqual([found(GUILD_A, 5), found(GUILD_A, 6), found(GUILD_A, 25), found(GUILD_B, 0)], [undefined, 6, 25, 0]);
 });
 
 // ── Secrets and rollback ─────────────────────────────────────────────────
