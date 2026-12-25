@@ -80,6 +80,7 @@ an issue instead of a pull request.
 | `PR-0472-atlas-console-api-key` | PR | #the-atlas from a Console API key, with sietch passwords from a file | PR #472 |
 | `PR-0520-console-control-key` | PR | Control key and signed console requests (#519) | PR #520 |
 | `PR-0524-registration-read` | PR | Signed registration read and role mapping hash (#523) | PR #524 |
+| `PR-0527-unregister` | PR | Signed unregister request (#526) | PR #527 |
 
 Every future substantive PR should add or update its matching change note before
 merge. If a security finding is tracked as an issue, record the issue in this

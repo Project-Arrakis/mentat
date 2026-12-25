@@ -27,7 +27,8 @@ import { parseCsv } from "./scheduler.js";
 // resolves each guild's own Core base URL from ITS OWN guildId parameter
 // (_resolveConfig(guildId)), falling back to the placeholder base URL
 // ("http://placeholder" in multi-tenant mode with no top-level
-// DUNE_CONSOLE_API_URL) when it's missing or unresolvable. A first live
+// DUNE_CONSOLE_API_URL) when it's missing or unresolvable (a guild that is
+// known but not active fails instead, mentat#526). A first live
 // deploy of this refresher (2026-09-18) omitted this and failed every
 // refresh with a generic "fetch failed" TypeError against that literal
 // placeholder host -- caught immediately from the bot's own logs, not

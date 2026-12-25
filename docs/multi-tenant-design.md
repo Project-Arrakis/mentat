@@ -292,8 +292,8 @@ work under this phase should be planned.
 ## Console control requests
 
 Requests a console makes about its own registration (mentat#519). The
-[registration read](#registration-read) is the first signed route; unregister
-and roles v2 will follow.
+[registration read](#registration-read) and [unregister](#unregister) are signed
+routes; roles v2 will follow.
 
 **Control key.** The console mints 32 random bytes and sends them once, as
 unpadded base64url, in the `controlKey` field of its registration
@@ -351,10 +351,11 @@ implementations.
 | Status | Meaning |
 |---|---|
 | 400, 413, 415 `invalid_request` | The body is not valid JSON, is over 100 kB, or has an unknown charset or encoding |
-| 400 `invalid_request` | `consoleUrlHash` is missing, malformed or repeated |
+| 400 `invalid_request` | `consoleUrlHash` is missing, malformed or repeated; for an unregister, the body or the `Idempotency-Key` is not valid |
 | 401 `unauthorized` | Unknown guild, guild without a key, bad signature, stale timestamp or used nonce. Always the same answer |
 | 403 | The proxy secret is missing, wrong or not configured |
 | 409 `console_mismatch` | The server was registered with another console URL |
+| 409 `idempotency_key_reused`, `unregister_in_progress` | See [Unregister](#unregister) |
 | 429 `rate_limited` | More than 10 correctly signed requests a minute for the guild, or, for requests that fail authentication, more than 300 a minute in total. `Retry-After` is set |
 | 503 `unavailable` | The encryption key, the server's stored control key or the database cannot be used. Checked before the signature |
 
@@ -407,3 +408,68 @@ console cannot set, are left out.
 
 `test/fixtures/console-control-v1.json` holds test vectors for both hashes
 (`consoleUrlVectors`, `roleMappingVectors`).
+
+### Unregister
+
+`POST /api/consoles/:guildId/unregister` (mentat#526) ends the console's own
+registration. Capabilities lists it as `unregister`. It needs a header
+`Idempotency-Key`: 16 to 128 letters, digits, `-` or `_`, new for each unregister.
+
+```json
+{ "consoleUrl": "https://console.example", "reason": "console_disable", "leaveGuild": true }
+```
+
+| Field | Meaning |
+|---|---|
+| `consoleUrl` | Required, exactly as sent with the registration |
+| `reason` | Required: `console_disable`, `switch_self_hosted` or `token_rotation`. Only logged |
+| `leaveGuild` | Whether the bot leaves the Discord server. `true` if left out |
+
+Any other field is ignored: only the server in the path counts.
+
+```json
+{ "unregisterId": "0b6c...", "unregisteredAt": "2027-01-15T08:00:01.000Z", "items": [{ "item": "registration", "result": "revoked" }] }
+```
+
+`items` always holds these seven, in this order:
+
+| Item | What happens | Results |
+|---|---|---|
+| `registration` | URL and control key removed, status `unregistered` | `revoked` |
+| `adapter_token` | The stored token is removed | `revoked`, `already_absent` |
+| `role_mapping` | All role mappings are removed, also Mentat's own `owner` rows | `revoked`, `already_absent` |
+| `pending_sessions` | Owner confirmations for this server, from any console, and auto-invites that hold this console's URL and token are dropped | `revoked`, `already_absent` |
+| `stats_push_secret` | Live stats sharing ends | `revoked`, `already_absent` |
+| `actor_signing_secret` | Does not exist yet (mentat#446) | `skipped` |
+| `bot_membership` | The bot leaves the Discord server | `left`, `kept` (`leaveGuild` was false), `already_absent` (it was not in the server), `failed` |
+
+- **All or nothing.** Everything but the last item is one database transaction.
+  With 200 it is done; with 503 nothing was changed. The server's settings, goals
+  and channel records are kept.
+- **The bot leaves afterwards**, within 5 seconds. `failed` means that this is not
+  confirmed: the registration is gone all the same. Later requests do not try again,
+  but a request that Discord already has can still take effect. Ask the owner to
+  remove the bot in Discord.
+- **The same key and the same request** get the stored result again for 30 days, as
+  long as it is among the 20 newest of the server. The
+  same key with another `consoleUrl`, `reason` or `leaveGuild`, or a key that was
+  used for an earlier registration of the server, gets 409
+  `idempotency_key_reused`. Refused requests do not use up the key.
+- **A new key after an unregister** changes nothing. It gets the same `unregisterId`
+  and time, `already_absent` for what was removed, and `kept` or `failed` for the
+  bot if that is how it ended. This answer is not stored.
+- **While the bot is leaving**, any other unregister of that server gets 409
+  `unregister_in_progress`. Try again with the same key.
+- **A registration that is under way** when the unregister arrives is refused, so it
+  cannot undo it. One that is started afterwards works as always, and ends the old
+  key. If that happens while the bot is still leaving, or right after `failed`,
+  the bot can still leave. The server then reads `suspended` until the bot is
+  invited and the server registered again.
+- An auto-invite does not know its server yet, so one that this console started
+  for another server with the same token is dropped too, and has to be started again.
+- The signature does not cover `Idempotency-Key`. Changed on the way, it can only
+  lead to an answer described here, for the same server and the same request.
+- Bot commands, buttons and Steam links that are under way fail with an error. They
+  are not sent to the host's own console, except the atlas of the one server the
+  host set up a console API key for.
+- To check the outcome, use the [registration read](#registration-read).

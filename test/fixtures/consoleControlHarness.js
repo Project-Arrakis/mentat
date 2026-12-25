@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { _resetEphemeralStateForTests, saveConsoleTombstone, upsertGuild } from "../../src/database.js";
+import { _resetEphemeralStateForTests, forgetPendingRegistrations, removeGuildRegistration, upsertGuild } from "../../src/database.js";
 import { CONTROL_HEADERS, parseControlKey, signControlRequest } from "../../src/consoleControlSignature.js";
 import { resetConsoleRegistrationRateLimiterForTests } from "../../src/consoleRegistrationRateLimit.js";
 import { createSetupServer } from "../../src/setupServer.js";
@@ -67,15 +67,10 @@ export function register(db, guildId, controlKey, extra = {}) {
   upsertGuild(db, { guildId, guildName: "G", consoleUrl: "https://console.test", adapterToken: `token-${guildId}`, status: "active", controlKey, ...extra });
 }
 
-// What the unregister step (M3) will do to the database, in the same order.
+// Unregisters without a request, with a result that is easy to compare.
 export function unregister(db, guildId, { nowMs, result = { unregisterId: "u" } } = {}) {
-  db.transaction(() => {
-    saveConsoleTombstone(db, { guildId, result, nowMs });
-    db.prepare("DELETE FROM guild_roles WHERE guild_id = ?").run(guildId);
-    db.prepare("DELETE FROM console_control_keys WHERE guild_id = ?").run(guildId);
-    db.prepare("DELETE FROM secret_keys WHERE table_name IN ('guilds', 'console_control_keys') AND row_key = ?").run(guildId);
-    db.prepare("UPDATE guilds SET status = 'unregistered', console_url = '', adapter_token = '' WHERE guild_id = ?").run(guildId);
-  })();
+  const { pending } = removeGuildRegistration(db, { guildId, nowMs, describe: () => result });
+  forgetPendingRegistrations(guildId, pending);
 }
 
 export function signedRequest(key, { guildId = GUILD_A, method = "POST", body = '{"a":1}', timestamp = String(NOW / 1000), nonce = randomBytes(16).toString("base64url"), path = `/api/consoles/${guildId}/probe` } = {}) {
@@ -100,9 +95,10 @@ export const send = (base, { path, init }) => fetch(base + path, init);
 export const lookupImpl = async () => [{ address: "203.0.113.10", family: 4 }];
 export const discordFetch = async (url) => ({ ok: true, json: async () => (String(url).includes("/guilds") ? [{ id: GUILD_A, name: "G", owner: true }] : { id: "999999999999999999" }) });
 
-export function withSetupServer(fn) {
+// `config` adds to the server's configuration or replaces parts of it.
+export function withSetupServer(fn, config = {}) {
   return withDir((dir) => {
     const dbPath = join(dir, "acp.db");
-    return withServer(createSetupServer({ dbPath, discordClientId: "c", baseUrl: "http://localhost", fetchImpl: discordFetch, lookupImpl }), (base) => fn(base, dbPath));
+    return withServer(createSetupServer({ dbPath, discordClientId: "c", baseUrl: "http://localhost", fetchImpl: discordFetch, lookupImpl, ...config }), (base) => fn(base, dbPath));
   });
 }
