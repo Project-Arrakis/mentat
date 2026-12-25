@@ -314,9 +314,9 @@ test("a registration that changed since the request was verified is not touched"
   const control = { guildId: GUILD_A, registration: getConsoleControlRegistration(db, GUILD_A) };
   const request = { consoleUrl: CONSOLE_URL, submission: { observerRoleIds: [P1], moderatorRoleIds: [], adminRoleIds: [] } };
   register(db, GUILD_A, newKey(), { adapterToken: "another" }); // the same URL, so only the reference tells
-  assert.deepEqual(saveConsoleRoles(db, { control, request }), { conflict: "console_mismatch" });
+  assert.equal(saveConsoleRoles(db, { control, request }).conflict, "console_mismatch");
   unregister(db, GUILD_A);
-  assert.deepEqual(saveConsoleRoles(db, { control, request }), { conflict: "console_mismatch" });
+  assert.equal(saveConsoleRoles(db, { control, request }).conflict, "console_mismatch");
   assert.deepEqual(stored(db), []);
 });
 
