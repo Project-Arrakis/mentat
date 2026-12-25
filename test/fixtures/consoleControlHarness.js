@@ -100,9 +100,10 @@ export const send = (base, { path, init }) => fetch(base + path, init);
 export const lookupImpl = async () => [{ address: "203.0.113.10", family: 4 }];
 export const discordFetch = async (url) => ({ ok: true, json: async () => (String(url).includes("/guilds") ? [{ id: GUILD_A, name: "G", owner: true }] : { id: "999999999999999999" }) });
 
-export function withSetupServer(fn) {
+// `config` adds to the server's configuration or replaces parts of it.
+export function withSetupServer(fn, config = {}) {
   return withDir((dir) => {
     const dbPath = join(dir, "acp.db");
-    return withServer(createSetupServer({ dbPath, discordClientId: "c", baseUrl: "http://localhost", fetchImpl: discordFetch, lookupImpl }), (base) => fn(base, dbPath));
+    return withServer(createSetupServer({ dbPath, discordClientId: "c", baseUrl: "http://localhost", fetchImpl: discordFetch, lookupImpl, ...config }), (base) => fn(base, dbPath));
   });
 }
