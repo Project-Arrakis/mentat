@@ -349,7 +349,7 @@ implementations.
 
 | Status | Meaning |
 |---|---|
-| 400, 413 `invalid_request` | The body is not valid JSON or is over 100 kB |
+| 400, 413, 415 `invalid_request` | The body is not valid JSON, is over 100 kB, or has an unknown charset or encoding |
 | 401 `unauthorized` | Unknown guild, guild without a key, bad signature, stale timestamp or used nonce. Always the same answer |
 | 403 | The proxy secret is missing, wrong or not configured |
 | 429 `rate_limited` | More than 10 correctly signed requests a minute for the guild, or, for requests that fail authentication, more than 300 a minute in total. `Retry-After` is set |

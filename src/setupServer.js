@@ -1317,7 +1317,8 @@ export function createSetupServer(config) {
     // Console requests about one guild (mentat#519): no stack trace to the
     // caller and no piece of the body in the log. These fail before any
     // signature check, so the answer is the same for every guild.
-    if (isBodyParsingFailure && /^\/api\/consoles\/\d+\//.test(req.path)) {
+    // err.type is set by the body parser only.
+    if (err?.type && err.status >= 400 && err.status < 500 && /^\/api\/consoles\/\d+\//i.test(req.path)) {
       return res.status(err.status).json({ error: { code: "invalid_request", message: "The request body could not be read." } });
     }
     return next(err);

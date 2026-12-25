@@ -716,6 +716,7 @@ function writeGuild(db, { guildId, guildName, consoleUrl, adapterToken, status =
 
 // ── Console control requests (mentat#519) ───────────────────────────────
 const CONTROL_KEY_TABLE = "console_control_keys";
+const CONTROL_KEY_ERROR_TTL_MS = 60 * 1000; // a read error may be temporary
 const CONTROL_NONCE_TTL_MS = 10 * 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -779,13 +780,14 @@ export function getConsoleControlKey(db, guildId) {
     return undefined;
   }
   let entry = cache.get(guildId);
-  if (entry?.stored !== row.control_key) {
+  if (entry?.stored !== row.control_key || (entry.error && Date.now() >= entry.retryAtMs)) {
     entry = { stored: row.control_key };
     try {
       entry.key = parseControlKey(decryptColumn(db, CONTROL_KEY_TABLE, guildId, "control_key", row.control_key));
       if (!entry.key) throw new Error("The stored console control key is not valid.");
     } catch (error) {
       entry.error = error;
+      entry.retryAtMs = Date.now() + CONTROL_KEY_ERROR_TTL_MS;
     }
     cache.set(guildId, entry);
   }

@@ -60,6 +60,7 @@ async function main() {
   try {
     // Strict: a mistyped --dry-run must not run the real thing.
     options = parseArgs({ options: { db: { type: "string" }, "dry-run": { type: "boolean", default: false } } }).values;
+    if (options.db === "") throw new Error("--db needs a path.");
   } catch (err) {
     throw new Error(`${err.message}\nUsage: node scripts/rollback-console-control.js [--db path/to/acp.db] [--dry-run]`);
   }

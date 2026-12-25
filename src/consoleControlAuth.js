@@ -70,7 +70,7 @@ export function consoleCapabilities() {
 
 // body-parser `verify` hook: keeps the exact bytes the signature covers.
 export function captureConsoleBody(req, _res, bytes) {
-  if (req.originalUrl.startsWith("/api/consoles/")) req.rawBody = bytes;
+  if (/^\/api\/consoles\//i.test(req.originalUrl)) req.rawBody = bytes;
 }
 
 // True unless there is no body or it was read as plain JSON. Content-Type and
@@ -84,7 +84,15 @@ function hasUnsupportedBody(req) {
 function createWindowCounter(max, now) {
   let windows = new Map();
   let nextSweep = 0;
-  return function retryAfterSeconds(key) {
+  const retryAfter = (entry, time) => Math.ceil((entry.resetAt - time) / 1000);
+  // Seconds to wait if this key has used up its window, else 0. Counts nothing.
+  function check(key) {
+    const time = now();
+    const entry = windows.get(key);
+    return entry && entry.resetAt > time && entry.count >= max ? retryAfter(entry, time) : 0;
+  }
+  // Counts one request and returns the same, for the request just counted.
+  function hit(key) {
     const time = now();
     if (time >= nextSweep) {
       windows = new Map([...windows].filter(([, entry]) => entry.resetAt > time));
@@ -96,8 +104,9 @@ function createWindowCounter(max, now) {
       windows.set(key, entry);
     }
     entry.count += 1;
-    return entry.count > max ? Math.ceil((entry.resetAt - time) / 1000) : 0;
-  };
+    return entry.count > max ? retryAfter(entry, time) : 0;
+  }
+  return { check, hit };
 }
 
 // Returns the middleware chain for a route with a :guildId parameter. On
@@ -122,7 +131,7 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
   // Only failures are counted here: a limit that also refused correct
   // signatures would let anyone lock every console out.
   const unauthorized = (res, reason, guildId) => {
-    const wait = failureLimit("all");
+    const wait = failureLimit.hit("all");
     if (wait) return limited(res, wait);
     logInfo("console_control.rejected", { reason, guildId });
     return fail(res, 401, "unauthorized", "Unauthorized.");
@@ -150,17 +159,17 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
       if (!key) return unauthorized(res, "no_key", guildId);
       if (!matches) return unauthorized(res, "bad_signature", guildId);
       if (Math.abs(now() / 1000 - Number(timestamp)) > MAX_CLOCK_SKEW_SECONDS) return unauthorized(res, "stale", guildId);
+      // Checked before the nonce is stored, so a guild over its limit writes
+      // nothing; counted after, so a replay cannot use up the quota.
+      const wait = guildLimit.check(guildId);
+      if (wait) return limited(res, wait);
       if (!consumeConsoleControlNonce(db, { guildId, nonce, nowMs: now() })) return unauthorized(res, "replay", guildId);
+      guildLimit.hit(guildId);
       registration = getConsoleControlRegistration(db, guildId);
     } catch (err) {
-      logError("console_control.verify_failed", err, { guildId });
+      if (!failureLimit.hit("all")) logError("console_control.verify_failed", err, { guildId });
       return unavailable(res);
     }
-
-    // Counted only for an authenticated, first-time request, so nobody else
-    // can use up a guild's quota.
-    const guildWait = guildLimit(guildId);
-    if (guildWait) return limited(res, guildWait);
 
     req.consoleControl = { guildId, registration };
     next();
