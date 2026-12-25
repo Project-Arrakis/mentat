@@ -447,9 +447,11 @@ Any other field is ignored: only the server in the path counts.
   With 200 it is done; with 503 nothing was changed. The server's settings, goals
   and channel records are kept.
 - **The bot leaves afterwards**, within 5 seconds. `failed` means that this is not
-  confirmed: the registration is gone all the same, and leaving is not tried again.
-  Ask the owner to remove the bot in Discord.
-- **The same key and the same request** get the stored result again for 30 days. The
+  confirmed: the registration is gone all the same. Later requests do not try again,
+  but a request that Discord already has can still take effect. Ask the owner to
+  remove the bot in Discord.
+- **The same key and the same request** get the stored result again for 30 days, as
+  long as it is among the 20 newest of the server. The
   same key with another `consoleUrl`, `reason` or `leaveGuild`, or a key that was
   used for an earlier registration of the server, gets 409
   `idempotency_key_reused`. Refused requests do not use up the key.
@@ -460,10 +462,12 @@ Any other field is ignored: only the server in the path counts.
   `unregister_in_progress`. Try again with the same key.
 - **A registration that is under way** when the unregister arrives is refused, so it
   cannot undo it. One that is started afterwards works as always, and ends the old
-  key. If that happens while the bot is still leaving, the bot leaves and the
+  key. If that happens while the bot is still leaving, or right after `failed`, the bot can still leave and the
   server reads `suspended` until it is invited again.
 - An auto-invite does not know its server yet, so one that this console started
   for another server with the same token is dropped too, and has to be started again.
 - The signature does not cover `Idempotency-Key`. Changed on the way, it can only
   lead to an answer described here, for the same server and the same request.
+- Bot commands, buttons and Steam links that are under way fail with an error. They
+  are not sent to the host's own console.
 - To check the outcome, use the [registration read](#registration-read).

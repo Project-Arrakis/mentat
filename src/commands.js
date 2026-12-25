@@ -402,7 +402,8 @@ export async function executeDuneCommand(interaction, adapterClient, config, db 
       // Task 12 fix-round-2 (Layer 3 integration review, mentat I2): a guild
       // whose row has status "suspended" (set by onboarding.js's
       // handleGuildDelete when the bot is kicked) is a factually different
-      // state from "never registered at all" -- console_url/adapter_token
+      // state from "never registered at all" -- unless the console unregistered
+      // the guild first (mentat#526), console_url/adapter_token
       // are still intact and Core's own console still shows "Connected."
       // The generic "isn't connected to a console yet" copy previously
       // fired for this case too, which is wrong (it implies setup was

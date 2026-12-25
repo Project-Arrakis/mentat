@@ -739,6 +739,7 @@ const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CONTROL_KEY_ERROR_TTL_MS = 60 * 1000; // a read error may be temporary
 const CONTROL_NONCE_TTL_MS = 10 * 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const IDEMPOTENCY_MAX_PER_GUILD = 20;
 
 // Changes with every write of the guild's URL or token, because encrypting the
 // same token twice gives different ciphertext. Undefined for an unknown guild.
@@ -882,9 +883,12 @@ export function removeGuildRegistration(db, { guildId, describe, nowMs = Date.no
     db.prepare("DELETE FROM guild_roles WHERE guild_id = ?").run(guildId);
     replaceConsoleControlKey(db, guildId, undefined);
     db.prepare("DELETE FROM secret_keys WHERE table_name = 'guilds' AND row_key = ?").run(guildId);
-    if (guild.stats_push_secret) clearGuildStatsSharingSecret(db, guildId);
     db.prepare(`
-      UPDATE guilds SET status = 'unregistered', console_url = '', adapter_token = '', updated_at = datetime('now') WHERE guild_id = ?
+      UPDATE guilds SET
+        status = 'unregistered', console_url = '', adapter_token = '', updated_at = datetime('now'),
+        stats_sharing_opted_out_at = CASE WHEN stats_push_secret IS NULL THEN stats_sharing_opted_out_at ELSE datetime('now') END,
+        stats_push_secret = NULL
+      WHERE guild_id = ?
     `).run(guildId);
     return { result, pending };
   })();
@@ -944,6 +948,11 @@ export function saveConsoleIdempotentResult(db, { guildId, idempotencyKey, opera
       (guild_id, idempotency_key, operation, request_hash, status_code, response_json, expires_at_ms)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run(guildId, idempotencyKey, operation, requestHash, statusCode, JSON.stringify(body), nowMs + IDEMPOTENCY_TTL_MS);
+  db.prepare(`
+    DELETE FROM console_idempotency_results WHERE guild_id = ? AND rowid NOT IN (
+      SELECT rowid FROM console_idempotency_results WHERE guild_id = ? ORDER BY expires_at_ms DESC, rowid DESC LIMIT ?
+    )
+  `).run(guildId, guildId, IDEMPOTENCY_MAX_PER_GUILD);
 }
 
 export function getGuildSettings(db, guildId) {
@@ -1421,6 +1430,7 @@ function findPendingRegistrations(db, guildId) {
 export function forgetPendingRegistrations(guildId, { confirmationIds, inviteStates }) {
   for (const id of confirmationIds) pendingOwnerConfirmations.delete(id);
   for (const state of inviteStates) autoInviteSessions.delete(state);
+  guildStatsSnapshots.delete(guildId);
   unregisterCounts.set(guildId, unregisterCount(guildId) + 1);
 }
 

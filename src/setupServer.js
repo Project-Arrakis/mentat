@@ -837,6 +837,9 @@ export function createSetupServer(config) {
         }
         const keyProblem = CONTROL_KEY_PROBLEMS[result.reason];
         if (keyProblem) return res.status(keyProblem.status).json({ error: keyProblem.error });
+        if (result.reason === "unregistered_meanwhile") {
+          return res.status(409).json({ error: "This server was unregistered while the registration was being checked. Try connecting again." });
+        }
         const status = result.reason === "rate_limited" ? 429 : result.reason === "discord_unreachable" ? 502 : 403;
         // Minor finding (Layer 3 integration review): match the existing
         // Retry-After precedent 2 routes up (/api/stats/push, above) and in

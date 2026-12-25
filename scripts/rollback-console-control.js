@@ -13,7 +13,7 @@
 //
 // Effect: every console has to register again to get a new control key. A console
 // that has unregistered can no longer read that it did, and its server stays
-// unregistered. Guild registrations, adapter tokens and role mappings are not
+// disconnected. Guild registrations, adapter tokens and role mappings are not
 // touched, and what an unregister removed does not come back.
 //
 // Stop the bot first. Newer code creates the tables again, empty, on its next

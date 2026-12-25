@@ -14,6 +14,9 @@ Third step toward unregister and role sync from the console, after #520 and #524
   registration, invite or setup form that was waiting for Discord during the
   unregister is refused, so it cannot undo it.
 - No new table; `SCHEMA_VERSION` stays 9.
-- Operator action: none.
+- A request for a server that is known but not active no longer falls back to the
+  host's own console (`src/guildAdapterConfig.js`).
+- Operator action: none for the bot. The public proxy must forward the new path
+  before a console can use it.
 - Rollback: older code treats an unregistered server as not connected. What an
   unregister removed does not come back; the server registers again.

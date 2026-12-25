@@ -587,7 +587,8 @@ The bot's SQLite database (`data/acp.db`) now holds only:
   results of console control requests (30 days)
 - `console_registration_tombstones` — What an unregister leaves for 30 days: the
   encrypted control key, a hash of the console URL, the result and its time. The
-  `guilds` row stays, with status `unregistered` and without URL, token and stats secret
+  `guilds` row stays, without URL, token and stats secret. Its status is
+  `unregistered`, and `suspended` once the bot has left the server
 - `guild_roles` — Per-guild observer/admin/moderator role IDs
 - `guild_settings` — Per-guild RBAC mode, cooldowns, schedule
 - `key_versions` / `secret_keys` / `secret_access_log` — KEK/DEK

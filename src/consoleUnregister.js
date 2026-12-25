@@ -1,6 +1,7 @@
 // POST /api/consoles/:guildId/unregister (mentat#526): a console ends its own
 // registration. Contract: docs/multi-tenant-design.md, "Unregister".
 import { createHash, randomUUID } from "node:crypto";
+import { Routes } from "discord.js";
 import {
   completeUnregisterResult, forgetPendingRegistrations, getConsoleControlRegistration, getConsoleIdempotentResult, getConsoleTombstone,
   removeGuildRegistration, saveConsoleIdempotentResult
@@ -91,16 +92,23 @@ export function unregisterConsole(db, { control, request, idempotencyKey, member
   return outcome;
 }
 
-async function leaveGuild(guild, timeoutMs) {
+// Not guild.leave(): that takes no signal, and discord.js would go on retrying
+// long after the limit, when the server may be registered again. The race is
+// still needed, because waiting out a Discord rate limit ignores the signal.
+async function leaveGuild(client, guildId, timeoutMs) {
+  const controller = new AbortController();
   let timer;
   const timeout = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error("Leaving the server took too long.")), timeoutMs);
+    timer = setTimeout(() => {
+      reject(new Error("Leaving the server took too long."));
+      controller.abort();
+    }, timeoutMs);
   });
   try {
-    await Promise.race([guild.leave(), timeout]);
+    await Promise.race([client.rest.delete(Routes.userGuild(guildId), { signal: controller.signal }), timeout]);
     return "left";
   } catch (err) {
-    logError("console_unregister.leave_failed", err, { guildId: guild.id });
+    logError("console_unregister.leave_failed", err, { guildId });
     return "failed";
   } finally {
     clearTimeout(timer);
@@ -144,7 +152,7 @@ export function createUnregisterHandler(db, { client, leaveTimeoutMs = LEAVE_TIM
     if (guild && request.leaveGuild) {
       leaving.add(guildId);
       try {
-        body = setMembership(body, await leaveGuild(guild, leaveTimeoutMs));
+        body = setMembership(body, await leaveGuild(client, guildId, leaveTimeoutMs));
         completeUnregisterResult(db, { guildId, idempotencyKey, body });
       } catch (err) {
         logError("console_unregister.result_not_completed", err, { guildId });

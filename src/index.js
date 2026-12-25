@@ -10,7 +10,8 @@ import { startScheduler, startDailyDigest } from "./scheduler.js";
 import { alertSubscriber } from "./notifications.js";
 import { atlasRefresher } from "./atlasRefresh.js";
 import { startArrivalGreeter } from "./arrivalGreeting.js";
-import { createDatabase, getGuild, getGuildRoles, getGuildSettings } from "./database.js";
+import { createDatabase, getGuildRoles, getGuildSettings } from "./database.js";
+import { createGuildConfigResolver } from "./guildAdapterConfig.js";
 import { createSetupServer } from "./setupServer.js";
 import { createSteamLinkServer } from "./steamLinkServer.js";
 import { handleGuildDelete } from "./onboarding.js";
@@ -163,19 +164,7 @@ for (const [envVar, label] of [
   }
 }
 const adapterClient = new AdapterClient(config, {
-  getGuildConfig: db ? (guildId) => {
-    const guild = getGuild(db, guildId);
-    if (!guild || guild.status !== "active") return null;
-    return {
-      adapter: {
-        baseUrl: guild.console_url,
-        token: guild.adapter_token,
-        timeoutMs: config.adapter.timeoutMs,
-        paths: config.adapter.paths,
-        methods: config.adapter.methods
-      }
-    };
-  } : null
+  getGuildConfig: db ? createGuildConfigResolver(db, config) : null
 });
 // GuildMembers (privileged, already enabled on this bot's Developer Portal
 // application) is required for guildMemberAdd to fire at all -- added
