@@ -1,5 +1,5 @@
 {
-  "description": "Golden vectors for the console control signature v1 and for the role mapping hash. The key is the 32 bytes 00 01 02 ... 1f, a public test value. Bodies are UTF-8.",
+  "description": "Golden vectors for the console control signature v1, the console URL hash and the role mapping hash. The key is the 32 bytes 00 01 02 ... 1f, a public test value. Bodies are UTF-8.",
   "signatureVersion": "v1",
   "headers": {
     "timestamp": "X-Mentat-Console-Timestamp",
@@ -64,15 +64,33 @@
       "signature": "KjRE9y0E4EhAo_6yL3b664uBfbXa0J-I3Kpv9nebLJE"
     },
     {
-      "name": "registration read, naming the console URL",
+      "name": "registration read, with the console URL hash",
       "method": "GET",
-      "path": "/api/consoles/111111111111111111/registration?consoleUrl=https%3A%2F%2Fconsole.example%3A8443%2Fdune",
+      "path": "/api/consoles/111111111111111111/registration?consoleUrlHash=f47ee163450d92bc066d44cf1a74c2fe6aa0e0044a45967a570f9f5c5c108361",
       "guildId": "111111111111111111",
       "timestamp": "1800000004",
       "nonce": "ICEiIyQlJicoKSorLC0uLw",
       "body": "",
-      "stringToSign": "v1\nGET\n/api/consoles/111111111111111111/registration?consoleUrl=https%3A%2F%2Fconsole.example%3A8443%2Fdune\n111111111111111111\n1800000004\nICEiIyQlJicoKSorLC0uLw\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "signature": "ILWDXO8bCNq6LQSYQWAEkoB93efYxRyBZSBG0kbovjQ"
+      "stringToSign": "v1\nGET\n/api/consoles/111111111111111111/registration?consoleUrlHash=f47ee163450d92bc066d44cf1a74c2fe6aa0e0044a45967a570f9f5c5c108361\n111111111111111111\n1800000004\nICEiIyQlJicoKSorLC0uLw\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "Ktal2Fpp110N0R2Ka4hInoy4qvL-BmRfJUwAjWfD1tE"
+    }
+  ],
+  "consoleUrlVectors": [
+    {
+      "consoleUrl": "https://console.example",
+      "consoleUrlHash": "f47ee163450d92bc066d44cf1a74c2fe6aa0e0044a45967a570f9f5c5c108361"
+    },
+    {
+      "consoleUrl": "https://console.example/",
+      "consoleUrlHash": "3bcdbe38b0da3f056c8602b3c06facdbd3ec740048e81381ac3154d18caebd5f"
+    },
+    {
+      "consoleUrl": "https://console.example:8443/dune",
+      "consoleUrlHash": "3a53f1c4933273a36affd74216b686aa6273353022f6909f8bb3c98ad67dd0b6"
+    },
+    {
+      "consoleUrl": "https://bücher.example",
+      "consoleUrlHash": "73591ee3adaa1ec382b0a91aba56667e634a65e4c6e73e68787b44913f1343fc"
     }
   ],
   "roleMappingVectors": [

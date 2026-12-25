@@ -2,20 +2,21 @@
 // tombstone an unregister leaves behind (mentat#523).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { join } from "node:path";
 import express from "express";
 import {
   addGuildRole, consumeConsoleControlNonce, createDatabase, getConsoleControlKey, getConsoleTombstone, getGuildStatus, saveConsoleTombstone
 } from "../src/database.js";
-import { captureConsoleBody, createConsoleControlAuth } from "../src/consoleControlAuth.js";
-import { CONTROL_HEADERS, parseControlKey } from "../src/consoleControlSignature.js";
+import { captureConsoleBody, consoleUrlMatches, createConsoleControlAuth } from "../src/consoleControlAuth.js";
+import { CONTROL_HEADERS, consoleUrlHash, parseControlKey } from "../src/consoleControlSignature.js";
 import { replaceGuildRoleMapping, roleMappingHash } from "../src/guildRoles.js";
 import { handleGuildDelete } from "../src/onboarding.js";
 import {
   GUILD_A, GUILD_B, NOW, UNKNOWN_GUILD, captureLogs, installHooks, newKey, register, send, setEnv, signedRequest, unregister,
-  withServer, withSetupServer
+  withDir, withServer, withSetupServer
 } from "./fixtures/consoleControlHarness.js";
 
 const GOLDEN = JSON.parse(readFileSync(new URL("./fixtures/console-control-v1.json", import.meta.url), "utf8"));
@@ -26,7 +27,7 @@ const EMPTY_HASH = GOLDEN.roleMappingVectors[0].roleMappingHash;
 installHooks(test);
 
 // The real server uses the real clock.
-function readRequest(key, { guildId = GUILD_A, consoleUrl = CONSOLE_URL, query = `?consoleUrl=${encodeURIComponent(consoleUrl)}`, ...rest } = {}) {
+function readRequest(key, { guildId = GUILD_A, consoleUrl = CONSOLE_URL, query = `?consoleUrlHash=${consoleUrlHash(consoleUrl)}`, ...rest } = {}) {
   return signedRequest(key, {
     guildId, method: "GET", body: "", timestamp: String(Math.floor(Date.now() / 1000)),
     path: `/api/consoles/${guildId}/registration${query}`, ...rest
@@ -61,8 +62,23 @@ for (const vector of GOLDEN.roleMappingVectors) {
     const before = structuredClone(vector);
     assert.equal(roleMappingHash(vector), vector.roleMappingHash);
     assert.deepEqual(vector, before, "the caller's arrays are not reordered");
+    assert.equal(createHash("sha256").update(vector.canonicalJson).digest("hex"), vector.roleMappingHash);
   });
 }
+
+test("console URL hash vectors, and a missing or malformed hash never matches", () => {
+  for (const vector of GOLDEN.consoleUrlVectors) assert.equal(consoleUrlHash(vector.consoleUrl), vector.consoleUrlHash);
+  const db = createDatabase(":memory:");
+  register(db, GUILD_A, newKey());
+  const good = consoleUrlHash(CONSOLE_URL);
+  assert.equal(consoleUrlMatches(db, { guildId: GUILD_A }, good), true);
+  assert.equal(consoleUrlMatches(db, { guildId: GUILD_A, unregistered: { consoleUrlHash: good } }, good), true);
+  for (const bad of [undefined, null, "", CONSOLE_URL, good.toUpperCase()]) {
+    for (const control of [{ guildId: GUILD_A }, { guildId: UNKNOWN_GUILD }, { guildId: GUILD_A, unregistered: { consoleUrlHash: good } }]) {
+      assert.equal(consoleUrlMatches(db, control, bad), false, String(bad));
+    }
+  }
+});
 
 // ── A registered console ─────────────────────────────────────────────────
 
@@ -91,8 +107,8 @@ test("another console URL gets 409, a missing or repeated one 400, and neither n
     assert.deepEqual([status, body.error.code], [409, "console_mismatch"], consoleUrl);
     assert.ok(!JSON.stringify(body).includes(CONSOLE_URL));
   }
-  const url = encodeURIComponent(CONSOLE_URL);
-  for (const query of ["", "?consoleUrl=", `?consoleUrl=${url}&consoleUrl=${url}`, `?consoleUrl[a]=${url}`]) {
+  const hash = consoleUrlHash(CONSOLE_URL);
+  for (const query of ["", "?consoleUrlHash=", "?consoleUrlHash=x", `?consoleUrlHash=${hash}&consoleUrlHash=${hash}`, `?consoleUrlHash[a]=${hash}`, `?consoleUrl=${encodeURIComponent(CONSOLE_URL)}`]) {
     const { status, body } = await read(base, key, { query });
     assert.deepEqual([status, body.error.code], [400, "invalid_request"], query);
   }
@@ -125,6 +141,13 @@ test("unknown server, bad signature, stale timestamp, replay and a changed query
   }
 }));
 
+test("a HEAD request needs a signature made for HEAD", () => withRegistered(async ({ base, key }) => {
+  assert.equal((await send(base, readRequest(key, { method: "HEAD" }))).status, 200);
+  const request = readRequest(key);
+  request.init.method = "HEAD";
+  assert.equal((await send(base, request)).status, 401);
+}));
+
 test("the proxy secret is required", () => withRegistered(async ({ base, key }) => {
   const request = readRequest(key);
   delete request.init.headers["x-mentat-proxy-secret"];
@@ -134,8 +157,7 @@ test("the proxy secret is required", () => withRegistered(async ({ base, key }) 
 test("only the server in the path counts, whatever the query or body says", () => withRegistered(async ({ base, db, key }) => {
   register(db, GUILD_B, newKey());
   addGuildRole(db, GUILD_B, "admin", "900000000000000001");
-  const url = encodeURIComponent(CONSOLE_URL);
-  assert.equal((await read(base, key, { query: `?consoleUrl=${url}&guildId=${GUILD_B}` })).body.roleMappingHash, EMPTY_HASH);
+  assert.equal((await read(base, key, { query: `?consoleUrlHash=${consoleUrlHash(CONSOLE_URL)}&guildId=${GUILD_B}` })).body.roleMappingHash, EMPTY_HASH);
 
   const { path, init } = readRequest(key, { body: JSON.stringify({ guildId: GUILD_B, consoleUrl: "https://other.test" }) });
   const answer = await new Promise((resolve, reject) => { // fetch() cannot send a GET with a body
@@ -230,7 +252,8 @@ test("a route that did not ask for it refuses an unregistered server like an unk
   const key = newKey();
   register(db, GUILD_A, key);
   unregister(db, GUILD_A, { nowMs: NOW });
-  const controlAuth = createConsoleControlAuth(db, { now: () => NOW });
+  const clock = { now: NOW };
+  const controlAuth = createConsoleControlAuth(db, { now: () => clock.now });
   const app = express();
   app.use(express.json({ verify: captureConsoleBody }));
   app.all("/api/consoles/:guildId/probe", ...controlAuth(), (_req, res) => res.json({}));
@@ -238,10 +261,19 @@ test("a route that did not ask for it refuses an unregistered server like an unk
   await withServer(app, async (base) => {
     const refused = await send(base, signedRequest(key));
     assert.deepEqual([refused.status, await refused.json()], [401, unauthorized]);
-    const res = await send(base, signedRequest(key, { path: `/api/consoles/${GUILD_A}/read` }));
+    const path = `/api/consoles/${GUILD_A}/read`;
+    const once = signedRequest(key, { path });
+    const res = await send(base, once);
     const { guildId, registration, unregistered } = await res.json();
     assert.deepEqual([guildId, registration, unregistered.result, unregistered.unregisteredAtMs], [GUILD_A, undefined, { unregisterId: "u" }, NOW]);
     assert.equal(unregistered.key, undefined, "handlers do not get the key");
+    assert.equal((await send(base, once)).status, 401, "replay");
+    assert.equal((await send(base, signedRequest(key, { path, timestamp: String(NOW / 1000 - 121) }))).status, 401, "stale");
+    for (let i = 0; i < 9; i += 1) assert.equal((await send(base, signedRequest(key, { path }))).status, 200);
+    assert.equal((await send(base, signedRequest(key, { path }))).status, 429);
+    const at = (now) => { clock.now = now; return send(base, signedRequest(key, { path, timestamp: String(Math.floor(now / 1000)) })); };
+    assert.equal((await at(NOW + 30 * DAY - 1)).status, 200);
+    assert.equal((await at(NOW + 30 * DAY)).status, 401, "expired");
   });
 });
 
@@ -262,6 +294,19 @@ test("a tombstone lasts 30 days, then goes together with its wrapped key", () =>
   assert.equal(db.prepare("SELECT count(*) FROM console_registration_tombstones").pluck().get(), 0);
   assert.equal(db.prepare("SELECT count(*) FROM secret_keys").pluck().get(), 0);
 });
+
+test("an expired tombstone is also removed at the next start", () => withDir((dir) => {
+  const dbPath = join(dir, "acp.db");
+  let db = createDatabase(dbPath);
+  for (const [guildId, nowMs] of [[GUILD_A, Date.now() - 30 * DAY], [GUILD_B, Date.now()]]) {
+    register(db, guildId, newKey());
+    unregister(db, guildId, { nowMs });
+  }
+  db.close();
+  db = createDatabase(dbPath);
+  assert.deepEqual(db.prepare("SELECT guild_id FROM console_registration_tombstones").pluck().all(), [GUILD_B]);
+  db.close();
+}));
 
 test("a tombstone keeps the key encrypted, and neither the URL nor the token", () => {
   const db = createDatabase(":memory:");
