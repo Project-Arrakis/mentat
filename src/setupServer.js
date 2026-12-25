@@ -7,6 +7,7 @@ import { logInfo, logError } from "./logger.js";
 import { requireProxySecret, requireProxySecretFailClosed, proxySecretValidFailClosed } from "./proxyAuth.js";
 import { captureConsoleBody, consoleCapabilities, controlKeyProblem, createConsoleControlAuth, CONTROL_KEY_PROBLEMS } from "./consoleControlAuth.js";
 import { createRegistrationReadHandler } from "./consoleRegistrationRead.js";
+import { createUnregisterHandler } from "./consoleUnregister.js";
 import { verifyAndRegisterConsole } from "./consoleRegistration.js";
 import { recordGlobalConsoleRegistrationAttempt, recordGlobalConfirmationStatusAttempt } from "./consoleRegistrationRateLimit.js";
 import { stageAutoInviteSession, handleAutoInviteCallback } from "./autoInvite.js";
@@ -27,7 +28,8 @@ import {
   upsertGuildStatsSnapshot,
   setGuildStatsSharingSecret,
   getGuildStatsSharingStatus,
-  getPendingOwnerConfirmationStatus
+  getPendingOwnerConfirmationStatus,
+  unregisterCount
 } from "./database.js";
 import { esc } from "./htmlEscape.js";
 import { renderPage, errorPage } from "./setupLayout.js";
@@ -486,6 +488,8 @@ export function createSetupServer(config) {
           "Server, console URL, and adapter token are all required. Use your browser's Back button to return to the form — your entries are preserved.");
       }
 
+      const unregistersBefore = unregisterCount(guildId);
+
       // mentat#327: independently re-verify Discord guild ownership using
       // the submitted access token, exactly as /api/consoles/register does
       // -- never trust the client-submitted guildId alone. The <select> at
@@ -545,6 +549,11 @@ export function createSetupServer(config) {
       // <select> submits only the id). Skipped when no OAuth token is
       // present (e.g. API/test callers) — falls back to "Unknown".
       const guildName = await resolveGuildName(req.body.accessToken, guildId, fetchImpl);
+
+      if (unregisterCount(guildId) !== unregistersBefore) {
+        return errorPage(res, 409, "Server Was Unregistered",
+          "The console unregistered this server while the form was being processed. Use your browser's Back button and send it again if you still want to connect the server.");
+      }
 
       upsertGuild(db, {
         guildId,
@@ -781,6 +790,7 @@ export function createSetupServer(config) {
   // their rate limits.
   const controlAuth = createConsoleControlAuth(db);
   app.get("/api/consoles/:guildId/registration", ...controlAuth({ allowUnregistered: true }), createRegistrationReadHandler(db));
+  app.post("/api/consoles/:guildId/unregister", ...controlAuth({ allowUnregistered: true }), createUnregisterHandler(db, { client: config.discordClient }));
 
   // POST /api/consoles/register (mentat#316, hosted-bot OAuth registration
   // design, Task 11) -- Core's console calls this directly (never through

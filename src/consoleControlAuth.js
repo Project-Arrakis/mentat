@@ -58,7 +58,7 @@ export function consoleCapabilities() {
   const available = controlKeyStorageAvailable();
   return {
     contract: 1,
-    features: available ? ["control.v1", "registration.read"] : [],
+    features: available ? ["control.v1", "registration.read", "unregister"] : [],
     control: {
       available,
       signature: "v1",
@@ -140,7 +140,8 @@ export function consoleUrlMatches(db, { guildId, unregistered }, hash) {
 // allowUnregistered also lets the key of an unregistered guild through, until
 // its tombstone expires or a console registers the guild again. Then
 // `registration` is undefined and `unregistered` holds the tombstone without the
-// key. Such a request may only be told about the past unregister.
+// key. Such a request may only be told about the past unregister, not change
+// anything.
 export function createConsoleControlAuth(db, { now = Date.now } = {}) {
   const failureLimit = createWindowCounter(FAILURES_MAX_PER_WINDOW, now);
   const guildLimit = createWindowCounter(GUILD_MAX_PER_WINDOW, now);

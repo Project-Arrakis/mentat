@@ -19,7 +19,8 @@ import {
   createAutoInviteSession,
   getAutoInviteSession,
   deleteAutoInviteSession,
-  createPendingOwnerConfirmation
+  createPendingOwnerConfirmation,
+  unregisterCount
 } from "./database.js";
 import { verifyGuildOwnership } from "./consoleRegistration.js";
 import { validateConsoleUrl } from "./consoleUrlValidation.js";
@@ -117,6 +118,7 @@ export async function handleAutoInviteCallback(
     return { ok: false, reason: "invalid_callback", state };
   }
 
+  const unregistersBefore = unregisterCount(guildId);
   const accessToken = await exchangeCodeForToken({ code, clientId, clientSecret, redirectUri, fetchImpl, timeoutMs });
   if (!accessToken) {
     logError("auto_invite.discord_unreachable", new Error("token exchange failed"), { state });
@@ -128,6 +130,13 @@ export async function handleAutoInviteCallback(
   if (!verification.ok) {
     const reason = verification.reason === "guild_not_owned" ? "not_owner" : verification.reason;
     return { ok: false, reason, state };
+  }
+
+  // mentat#526: an unregister drops the invites it finds, but not this one,
+  // which was already waiting for Discord.
+  if (unregisterCount(guildId) !== unregistersBefore) {
+    logInfo("auto_invite.unregistered_meanwhile", { guildId });
+    return { ok: false, reason: "expired", state };
   }
 
   const confirmationId = randomBytes(16).toString("hex");

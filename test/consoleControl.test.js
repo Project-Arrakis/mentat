@@ -423,7 +423,7 @@ test("capabilities lists only what exists and says how to get a key", () => with
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("cache-control"), "no-store");
   const control = { available: true, signature: "v1", keyDelivery: "registration", withoutKey: "register_again" };
-  assert.deepEqual(await res.json(), { contract: 1, features: ["control.v1", "registration.read"], control });
+  assert.deepEqual(await res.json(), { contract: 1, features: ["control.v1", "registration.read", "unregister"], control });
   setEnv({ ACP_SECRETS_KEY: undefined });
   assert.deepEqual(await (await get()).json(), { contract: 1, features: [], control: { ...control, available: false } });
   assert.equal((await get({})).status, 403);

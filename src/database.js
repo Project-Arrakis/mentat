@@ -843,9 +843,8 @@ export function getConsoleTombstone(db, guildId, nowMs = Date.now()) {
   };
 }
 
-// For the unregister step: call it in the same transaction, before the control
-// key is deleted and the guild row's URL and token are blanked. Both must happen,
-// or the old key keeps its full access. Replaces an earlier tombstone.
+// Part of removeGuildRegistration(): it needs the control key and URL that are
+// removed after it. Replaces an earlier tombstone.
 export function saveConsoleTombstone(db, { guildId, result, nowMs = Date.now() }) {
   const key = getConsoleControlKey(db, guildId);
   if (!key) throw new Error("Refusing to store a tombstone: the guild has no control key.");
@@ -859,6 +858,48 @@ export function saveConsoleTombstone(db, { guildId, result, nowMs = Date.now() }
     guildId, encryptColumn(db, TOMBSTONE_TABLE, guildId, "control_key", key.toString("base64url")), urlHash,
     JSON.stringify(result), nowMs, nowMs + TOMBSTONE_TTL_MS
   );
+}
+
+// Ends a guild's registration (mentat#526): blanks its URL and token, removes its
+// roles, stats secret and control key, and leaves a tombstone. The blanked URL
+// and the deleted key are what end the old key's access, not the status, which
+// handleGuildDelete() changes to "suspended" once the bot has left. Settings,
+// goals and channel records stay. Call it in the transaction that stores the
+// answer. describe() gets what there was to remove and returns the result to keep.
+// Returns { result, pending }: after the commit, `pending` must go to
+// forgetPendingRegistrations(), or one of them could register the guild again.
+export function removeGuildRegistration(db, { guildId, describe, nowMs = Date.now() }) {
+  return db.transaction(() => {
+    const guild = db.prepare("SELECT adapter_token, stats_push_secret FROM guilds WHERE guild_id = ?").get(guildId);
+    const pending = findPendingRegistrations(db, guildId);
+    const result = describe({
+      adapterToken: Boolean(guild?.adapter_token),
+      statsPushSecret: Boolean(guild?.stats_push_secret),
+      roles: getGuildRoles(db, guildId).length > 0,
+      pending: pending.confirmationIds.length + pending.inviteStates.length > 0
+    });
+    saveConsoleTombstone(db, { guildId, result, nowMs });
+    db.prepare("DELETE FROM guild_roles WHERE guild_id = ?").run(guildId);
+    replaceConsoleControlKey(db, guildId, undefined);
+    db.prepare("DELETE FROM secret_keys WHERE table_name = 'guilds' AND row_key = ?").run(guildId);
+    if (guild.stats_push_secret) clearGuildStatsSharingSecret(db, guildId);
+    db.prepare(`
+      UPDATE guilds SET status = 'unregistered', console_url = '', adapter_token = '', updated_at = datetime('now') WHERE guild_id = ?
+    `).run(guildId);
+    return { result, pending };
+  })();
+}
+
+// Replaces the stored answer of an unregister, for what is only known after the
+// commit. A tombstone of a later unregister is left alone.
+export function completeUnregisterResult(db, { guildId, idempotencyKey, body }) {
+  const json = JSON.stringify(body);
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE console_registration_tombstones SET result_json = ? WHERE guild_id = ? AND json_extract(result_json, '$.unregisterId') = ?
+    `).run(json, guildId, body.unregisterId);
+    db.prepare("UPDATE console_idempotency_results SET response_json = ? WHERE guild_id = ? AND idempotency_key = ?").run(json, guildId, idempotencyKey);
+  })();
 }
 
 // `where` is a fixed condition from this file, never input.
@@ -1357,6 +1398,40 @@ export function findPendingOwnerConfirmationByGuildId(guildId) {
   return undefined;
 }
 
+// What could still register the guild with the console it is registered with now:
+// owner confirmations for it, from any console and also answered ones, which a
+// late poll would read as "confirmed"; and invites that hold a copy of its token.
+// An invite does not know its guild yet. A token that cannot be read matches
+// every invite of that console.
+function findPendingRegistrations(db, guildId) {
+  const url = getConsoleRegistration(db, guildId)?.console_url;
+  let token;
+  try {
+    token = getGuild(db, guildId)?.adapter_token;
+  } catch {
+    // Unreadable, for example after a key was lost: it must still be removable.
+  }
+  const confirmationIds = [...pendingOwnerConfirmations].filter(([, entry]) => entry.guild_id === guildId).map(([id]) => id);
+  const inviteStates = [...autoInviteSessions]
+    .filter(([, session]) => session.console_url === url && (token === undefined || constantTimeStringsEqual(session.adapter_token, token)))
+    .map(([state]) => state);
+  return { confirmationIds, inviteStates };
+}
+
+export function forgetPendingRegistrations(guildId, { confirmationIds, inviteStates }) {
+  for (const id of confirmationIds) pendingOwnerConfirmations.delete(id);
+  for (const state of inviteStates) autoInviteSessions.delete(state);
+  unregisterCounts.set(guildId, unregisterCount(guildId) + 1);
+}
+
+// How often the guild was unregistered since this process started. A
+// registration that waits for Discord compares it before it stores anything, so
+// an unregister that came in meanwhile is not undone.
+let unregisterCounts = new Map();
+export function unregisterCount(guildId) {
+  return unregisterCounts.get(guildId) || 0;
+}
+
 export function getAllGuilds(db) {
   return db.prepare("SELECT * FROM guilds").all();
 }
@@ -1739,6 +1814,7 @@ export function _resetEphemeralStateForTests() {
   oauthSessions = new Map();
   autoInviteSessions = new Map();
   pendingOwnerConfirmations = new Map();
+  unregisterCounts = new Map();
   commandCount = 0;
   statsSnapshotCache = null;
   guildStatsSnapshots = new Map();

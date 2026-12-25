@@ -5,7 +5,7 @@
 // setupServer.js sibling (resolveGuildName()) already calls Discord's API
 // with a caller-supplied token -- this function is that same pattern,
 // applied to the actual authorization decision, not just a display name.
-import { upsertGuild } from "./database.js";
+import { unregisterCount, upsertGuild } from "./database.js";
 import { recordGlobalConsoleRegistrationAttempt, recordUserConsoleRegistrationAttempt } from "./consoleRegistrationRateLimit.js";
 import { controlKeyProblem } from "./consoleControlAuth.js";
 import { validateConsoleUrl } from "./consoleUrlValidation.js";
@@ -153,6 +153,7 @@ export async function verifyAndRegisterConsole(db, { guildId, discordAccessToken
   const keyProblem = controlKeyProblem(controlKey, adapterToken);
   if (keyProblem) return { ok: false, reason: keyProblem };
 
+  const unregistersBefore = unregisterCount(guildId);
   const verification = await verifyGuildOwnership({ guildId, discordAccessToken }, opts);
   if (!verification.ok) return verification;
 
@@ -171,6 +172,13 @@ export async function verifyAndRegisterConsole(db, { guildId, discordAccessToken
   } catch (err) {
     logInfo("console_registration.invalid_console_url", { guildId, reason: err.message });
     return { ok: false, reason: "invalid_console_url", message: err.message };
+  }
+
+  // mentat#526: this request was sent before that unregister, so it must not
+  // undo it.
+  if (unregisterCount(guildId) !== unregistersBefore) {
+    logInfo("console_registration.unregistered_meanwhile", { guildId });
+    return { ok: false, reason: "unregistered_meanwhile" };
   }
 
   upsertGuild(db, {
