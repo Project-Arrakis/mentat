@@ -465,6 +465,15 @@ test("a write that fails at any step gets 503 and leaves everything as it was, a
     assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key));
     db.exec("DROP TRIGGER fail");
   }
+  // The commit itself fails: a constraint that is only checked then.
+  db.exec(`
+    CREATE TABLE parent (id INTEGER PRIMARY KEY);
+    CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TRIGGER fail AFTER INSERT ON console_idempotency_results BEGIN INSERT INTO child VALUES (1); END
+  `);
+  await captureLogs(async () => { assert.equal((await unregister(base, key, { idempotencyKey })).status, 503); });
+  assert.deepEqual([state(db), client.left, getPendingOwnerConfirmationStatus(confirmationId).status], [before, [], "pending"], "commit");
+  db.exec("DROP TRIGGER fail");
   const { status, body } = await unregister(base, key, { idempotencyKey });
   assert.deepEqual([status, results(body).registration, results(body).pending_sessions], [200, "revoked", "revoked"]);
 }));
