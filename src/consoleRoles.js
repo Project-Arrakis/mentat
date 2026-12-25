@@ -1,5 +1,6 @@
 // PUT /api/consoles/:guildId/roles (mentat#528): a console replaces the role
 // mapping of its server. Contract: docs/multi-tenant-design.md, "Role mapping".
+import { Status } from "discord.js";
 import { getConsoleControlRegistration } from "./database.js";
 import { consoleUrlMatches, controlError, controlUnavailable } from "./consoleControlAuth.js";
 import { consoleUrlHash } from "./consoleControlSignature.js";
@@ -25,9 +26,10 @@ function parseRequest(body) {
 
 // The server's roles as the bot sees them now, or undefined if it cannot tell:
 // not connected, not in the server, or Discord reports the server as unavailable.
+// The shard counts, because isReady() stays true when the connection is lost later.
 function rolesInDiscord(client, guildId) {
   const guild = client?.isReady?.() ? client.guilds.cache.get(guildId) : undefined;
-  return guild?.available ? guild.roles.cache : undefined;
+  return guild?.available && guild.shard?.status === Status.Ready ? guild.roles.cache : undefined;
 }
 
 // One item per role and tier: first the mapping as it is now, then what was removed.
@@ -71,6 +73,11 @@ export function createRolesHandler(db, { client } = {}) {
     if (!request) {
       return controlError(res, 400, "invalid_request",
         `consoleUrl, playerRoleIds, moderatorRoleIds and adminRoleIds are required; each list holds at most ${MAX_ROLES_PER_TIER} role ids of 17 to 20 digits, as strings.`);
+    }
+    // The server's own id is the @everyone role.
+    const { moderatorRoleIds, adminRoleIds } = request.submission;
+    if (moderatorRoleIds.includes(guildId) || adminRoleIds.includes(guildId)) {
+      return controlError(res, 400, "invalid_request", "The @everyone role cannot be a moderator or admin role.");
     }
     try {
       const discordRoles = rolesInDiscord(client, guildId);

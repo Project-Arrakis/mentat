@@ -351,7 +351,7 @@ implementations.
 | Status | Meaning |
 |---|---|
 | 400, 413, 415 `invalid_request` | The body is not valid JSON, is over 100 kB, or has an unknown charset or encoding |
-| 400 `invalid_request` | `consoleUrlHash` is missing, malformed or repeated; for an unregister, the body or the `Idempotency-Key` is not valid; for a role mapping, the body is not valid |
+| 400 `invalid_request` | `consoleUrlHash` is missing, malformed or repeated; for an unregister, the body or the `Idempotency-Key` is not valid; for a role mapping, the body is not valid or has @everyone as moderator or admin |
 | 401 `unauthorized` | Unknown guild, guild without a key, bad signature, stale timestamp or used nonce. Always the same answer |
 | 403 | The proxy secret is missing, wrong or not configured |
 | 409 `console_mismatch` | The server was registered with another console URL |
@@ -488,11 +488,12 @@ console's server. Capabilities lists it as `roles.v2`.
 are required too and hold at most 250 role ids each, as strings of 17 to 20
 digits. They are the whole mapping: a role that is in none of them is removed, and
 three empty lists remove all. Order and duplicates do not matter. The server's own
-id is Discord's @everyone role, so mapping it gives that tier to every member. Any
-other field is ignored: only the server in the path counts.
+id is Discord's @everyone role: in `playerRoleIds` it lets every member in, in the
+other two lists it gets 400. Any other field is ignored: only the server in the path
+counts.
 
 ```json
-{ "roleMappingHash": "e1b8...", "items": [{ "roleId": "900000000000000001", "tier": "player", "result": "applied" }], "cacheStale": false }
+{ "roleMappingHash": "015d...", "items": [{ "roleId": "900000000000000001", "tier": "player", "result": "applied" }, { "roleId": "1000000000000000003", "tier": "admin", "result": "applied" }], "cacheStale": false }
 ```
 
 `roleMappingHash` is the [hash](#registration-read) of what is stored now, the same
@@ -503,17 +504,19 @@ each tier.
 | Result | Meaning |
 |---|---|
 | `applied` | Stored for this tier, also if it already was |
-| `unknown_role` | Stored too and part of the hash, but the Discord server has no such role, so it gives nobody access |
+| `unknown_role` | Stored too and part of the hash, but the bot does not see such a role in the Discord server. If there is none, it gives nobody access |
 | `removed` | No longer stored for this tier |
 
 `cacheStale: true` means that the bot cannot see the server's roles right now: it
 is not connected, not in the server, or Discord reports the server as unavailable.
 The mapping is stored all the same, but no role was checked, so `applied` then does
-not say that the role exists. It is never about the mapping itself, which the bot
+not say that the role exists. A lost connection is noticed only after a while, so
+`unknown_role` is a warning and not proof. `cacheStale` is never about the mapping itself, which the bot
 reads from the database for every command: a save counts from the next command on.
 
-- **All or nothing.** With 200 the whole mapping is stored; with any other answer
-  nothing was changed.
+- **All or nothing.** With 200 the whole mapping is stored. With an error of the form
+  `{error: {code, message}}` nothing was changed. No answer, or an error page from the
+  proxy, says neither: use the registration read.
 - **`role_conflict`** (409): the same role id is in more than one of the three lists.
   Roles that are stored now never conflict, because the request replaces them.
 - **`console_mismatch`** (409) is checked first. It is also the answer when the
@@ -521,8 +524,13 @@ reads from the database for every command: a save counts from the next command o
 - **There is no `Idempotency-Key`.** Sending a mapping again is harmless and gives
   the same hash, but no longer lists what the first request removed.
 - **The last request handled wins.** Send one at a time. A request that got no
-  answer may still arrive within the 120 seconds its timestamp is valid, and would
-  then undo a later one, so compare the hash with the registration read afterwards.
+  answer may still arrive as long as its timestamp is valid, and would then undo a
+  later one. After such a request, compare the hash with the registration read once
+  more when it can no longer be accepted, 240 seconds after it was sent, and send
+  the mapping again if it differs.
+- **A registration keeps the stored mapping**, also when another console takes the
+  server over; only an unregister removes it. Send the mapping after every
+  registration.
 - A server the bot was removed from (`suspended`) can still save its mapping. It
   counts once the server is connected again.
 - Mentat's own `owner` rows stay. They give no access.
