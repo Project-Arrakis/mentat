@@ -543,6 +543,8 @@ test("owner confirmation stores the key, and is not reported confirmed if it can
 });
 
 test("a declined or missed confirmation does not make the bot leave a guild that is already connected", async (t) => {
+  process.env.AUTO_INVITE_OWNER_CONFIRMATION_TIMEOUT_MS = "1000";
+  t.after(() => { delete process.env.AUTO_INVITE_OWNER_CONFIRMATION_TIMEOUT_MS; });
   for (const connected of [true, false]) {
     for (const how of ["deny", "timeout"]) {
       _resetEphemeralStateForTests();
@@ -559,7 +561,7 @@ test("a declined or missed confirmation does not make the bot leave a guild that
       } else {
         t.mock.timers.enable({ apis: ["setTimeout"] });
         await notifyOwnerOfPendingConfirmation(client, { db, confirmationId: "c", guildId: GUILD_A, guildName: "G", consoleUrl: "https://console.test", ownerId: "o" });
-        t.mock.timers.tick(14 * 60 * 1000 + 59000);
+        t.mock.timers.tick(1000);
         t.mock.timers.reset();
         await new Promise((resolve) => setImmediate(resolve));
       }
