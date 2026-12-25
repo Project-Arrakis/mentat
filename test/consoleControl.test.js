@@ -291,6 +291,7 @@ test("a guild is limited to 10 requests a minute, and only its own requests coun
     assert.equal(limited.status, 429);
     assert.equal(limited.headers.get("retry-after"), "60");
     assert.equal((await limited.json()).error.code, "rate_limited");
+    assert.equal(db.prepare("SELECT count(*) FROM console_control_nonces").pluck().get(), 10, "a limited request stores no nonce");
     assert.equal((await send(base, signedRequest(keyB, { guildId: GUILD_B }))).status, 200);
     clock.now += 60000;
     assert.equal((await send(base, signedRequest(keyA, { timestamp: String(clock.now / 1000) }))).status, 200);
@@ -308,6 +309,22 @@ test("failed requests are limited, but can never lock out a correctly signed one
     assert.equal((await send(base, signedRequest(key))).status, 200);
   }));
   assert.equal(logs.split("console_control.rejected").length - 1, 300, "limited requests are not logged");
+});
+
+test("a guild whose key cannot be read keeps getting 503 without filling the log, and recovers by itself", async (t) => {
+  const db = createDatabase(":memory:");
+  const key = newKey();
+  register(db, GUILD_A, key);
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const logs = await captureLogs(() => withServer(signedApp(db), async (base) => {
+    setEnv({ ACP_SECRETS_KEY: "b".repeat(64) });
+    for (let i = 0; i < 305; i += 1) assert.equal((await send(base, signedRequest(key))).status, 503);
+    setEnv({ ACP_SECRETS_KEY: "a".repeat(64) });
+    assert.equal((await send(base, signedRequest(key))).status, 503);
+    t.mock.timers.tick(60000);
+    assert.equal((await send(base, signedRequest(key))).status, 200);
+  }));
+  assert.equal(logs.split("console_control.verify_failed").length - 1, 300);
 });
 
 test("neither key, signature, nonce nor adapter token reaches a log line", async () => {
@@ -571,14 +588,38 @@ test("a declined or missed confirmation does not make the bot leave a guild that
 });
 
 test("a malformed or oversized body on a console route gets a plain JSON error", () => withSetupServer(async (base) => {
-  for (const [body, status] of [['{"secret-looking', 400], [JSON.stringify({ a: "x".repeat(200000) }), 413]]) {
-    const logs = await captureLogs(async () => {
-      const res = await fetch(`${base}/api/consoles/${GUILD_A}/roles`, { method: "POST", headers: { "content-type": "application/json", "x-mentat-proxy-secret": PROXY }, body });
-      assert.equal(res.status, status);
-      assert.deepEqual(await res.json(), { error: { code: "invalid_request", message: "The request body could not be read." } });
-    });
-    assert.ok(!logs.includes("secret-looking"));
+  const json = { "content-type": "application/json" };
+  const cases = [
+    ['{"secret-looking', 400, json],
+    [JSON.stringify({ a: "x".repeat(200000) }), 413, json],
+    ["{}", 415, { "content-type": "application/json; charset=nope" }],
+    ["{}", 415, { ...json, "content-encoding": "nope" }]
+  ];
+  const request = (prefix, body, headers) => fetch(`${base}${prefix}/${GUILD_A}/roles`, { method: "POST", headers, body });
+  for (const [body, status, headers] of cases) {
+    for (const prefix of ["/api/consoles", "/API/Consoles"]) {
+      const logs = await captureLogs(async () => {
+        const res = await request(prefix, body, { ...headers, "x-mentat-proxy-secret": PROXY });
+        assert.equal(res.status, status);
+        assert.deepEqual(await res.json(), { error: { code: "invalid_request", message: "The request body could not be read." } });
+      });
+      assert.ok(!logs.includes("secret-looking"));
+    }
   }
+}));
+
+test("the setup form sent again keeps the control key", () => withSetupServer(async (base, dbPath) => {
+  const key = newKey();
+  const db = createDatabase(dbPath);
+  register(db, GUILD_A, key, { adapterToken: "adapter" });
+  const res = await fetch(`${base}/setup/register`, {
+    method: "POST", redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", "x-mentat-proxy-secret": PROXY },
+    body: new URLSearchParams({ guildId: GUILD_A, consoleUrl: "https://console.test", adapterToken: "adapter", accessToken: "t" })
+  });
+  assert.equal(res.status, 302);
+  assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key));
+  db.close();
 }));
 
 test("an unusable encryption key is logged once, not on every capabilities request", () => withSetupServer(async (base) => {
@@ -674,7 +715,7 @@ test("the rollback command refuses arguments it does not know", () => withDir((d
   makeV9(dbPath);
   createDatabase(dbPath).close();
   const script = new URL("../scripts/rollback-console-control.js", import.meta.url).pathname;
-  for (const args of [["--db", dbPath, "--dryrun"], ["--dry-run", "--db"]]) {
+  for (const args of [["--db", dbPath, "--dryrun"], ["--dry-run", "--db"], ["--db", ""], ["--db="]]) {
     const run = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, ACP_DB_PATH: dbPath } });
     assert.equal(run.status, 1, args.join(" "));
     assert.match(run.stderr, /Usage/);
