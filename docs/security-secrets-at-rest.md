@@ -19,6 +19,11 @@ player data:
 A third credential, `console_control_keys.control_key` (mentat#519), lets a
 console sign control requests for its guild. It is never stored in plaintext:
 without a configured key, a registration that carries one is refused with 503.
+After an unregister a copy stays encrypted in
+`console_registration_tombstones.control_key` (mentat#523) for 30 days, or until
+the server is registered again. It can then only read that the server is
+unregistered. An expired copy is unusable at once and deleted at the next start
+or signed console request.
 
 Without `ACP_SECRETS_KEY`/`ACP_SECRETS_KEY_FILE` configured, the first two
 are stored in plaintext. A single compromise of the shared database file

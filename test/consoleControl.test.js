@@ -2,8 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -12,106 +11,37 @@ import express from "express";
 import {
   _resetEphemeralStateForTests, consumeConsoleControlNonce, createDatabase, createPendingOwnerConfirmation,
   getConsoleControlKey, getConsoleControlRegistration, getConsoleIdempotentResult, getGuild, getPendingOwnerConfirmationStatus,
-  saveConsoleIdempotentResult, upsertGuild
+  getConsoleTombstone, saveConsoleIdempotentResult, saveConsoleTombstone
 } from "../src/database.js";
 import { captureConsoleBody, createConsoleControlAuth } from "../src/consoleControlAuth.js";
 import { CONTROL_HEADERS, controlStringToSign, parseControlKey, signControlRequest } from "../src/consoleControlSignature.js";
-import { resetConsoleRegistrationRateLimiterForTests } from "../src/consoleRegistrationRateLimit.js";
 import { handleGuildDelete } from "../src/onboarding.js";
 import { notifyOwnerOfPendingConfirmation, resolveConfirmation } from "../src/ownerConfirmation.js";
-import { createSetupServer } from "../src/setupServer.js";
-import { _resetKEKCacheForTests, _resetKeyCacheForTests } from "../src/secretsCrypto.js";
 import { rotateKeys } from "../scripts/rotate-keys.js";
 import { runRollback } from "../scripts/rollback-console-control.js";
+import {
+  GUILD_A, GUILD_B, NOW, PROXY, UNKNOWN_GUILD, captureLogs, installHooks, newKey, register, send, setEnv, signedRequest,
+  unregister, withDir, withServer, withSetupServer
+} from "./fixtures/consoleControlHarness.js";
 
 const GOLDEN = JSON.parse(readFileSync(new URL("./fixtures/console-control-v1.json", import.meta.url), "utf8"));
 const SCHEMA_V9 = readFileSync(new URL("./fixtures/schema-v9.sql", import.meta.url), "utf8");
-const TABLES = ["console_control_keys", "console_control_nonces", "console_idempotency_results"];
+const TABLES = ["console_control_keys", "console_control_nonces", "console_idempotency_results", "console_registration_tombstones"];
 
-const GUILD_A = "111111111111111111";
-const GUILD_B = "222222222222222222";
-const UNKNOWN_GUILD = "333333333333333333";
 const KEYLESS_GUILD = "444444444444444444";
-const PROXY = "proxy-value-for-tests";
-const NOW = 1800000000000;
-const newKey = () => randomBytes(32).toString("base64url");
 
-function setEnv(values) {
-  for (const [name, value] of Object.entries(values)) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-  _resetKeyCacheForTests();
-  _resetKEKCacheForTests();
-}
+installHooks(test);
 
-test.beforeEach(() => {
-  _resetEphemeralStateForTests();
-  resetConsoleRegistrationRateLimiterForTests({});
-  setEnv({ ACP_SECRETS_KEY: "a".repeat(64), MENTAT_PROXY_SHARED_SECRET: PROXY });
-});
-test.after(() => setEnv({ ACP_SECRETS_KEY: undefined, MENTAT_PROXY_SHARED_SECRET: undefined }));
-
-function withDir(fn) {
-  const dir = mkdtempSync(join(tmpdir(), "mentat-control-"));
-  return Promise.resolve(fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
-}
-
-async function withServer(app, fn) {
-  const server = app.listen(0, "127.0.0.1");
-  await new Promise((resolve, reject) => server.once("listening", resolve).once("error", reject));
-  try {
-    return await fn(`http://127.0.0.1:${server.address().port}`);
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
-}
-
-async function captureLogs(fn) {
-  const original = { log: console.log, error: console.error, warn: console.warn };
-  const lines = [];
-  for (const name of Object.keys(original)) console[name] = (...args) => lines.push(args.join(" "));
-  try {
-    await fn();
-  } finally {
-    Object.assign(console, original);
-  }
-  return lines.join("\n");
-}
-
-function register(db, guildId, controlKey, extra = {}) {
-  upsertGuild(db, { guildId, guildName: "G", consoleUrl: "https://console.test", adapterToken: `token-${guildId}`, status: "active", controlKey, ...extra });
-}
-
-// No signed route ships in this step, so the tests mount the middleware the
-// way the later routes will: behind the same body parser, on a :guildId route.
+// The middleware on a route of its own, mounted the way the real routes are:
+// behind the same body parser, on a :guildId route.
 function signedApp(db, clock = { now: NOW }) {
   const app = express();
   app.use(express.json({ verify: captureConsoleBody }));
   app.use(express.urlencoded({ extended: true }));
-  const auth = createConsoleControlAuth(db, { now: () => clock.now });
+  const auth = createConsoleControlAuth(db, { now: () => clock.now })();
   app.all("/api/consoles/:guildId/probe", ...auth, (req, res) => res.json({ guildId: req.consoleControl.guildId }));
   return app;
 }
-
-function signedRequest(key, { guildId = GUILD_A, method = "POST", body = '{"a":1}', timestamp = String(NOW / 1000), nonce = randomBytes(16).toString("base64url"), path = `/api/consoles/${guildId}/probe` } = {}) {
-  const signature = signControlRequest(parseControlKey(key), { method, path, guildId, timestamp, nonce, body });
-  return {
-    path,
-    init: {
-      method,
-      body: body || undefined,
-      headers: {
-        ...(body ? { "content-type": "application/json" } : {}),
-        "x-mentat-proxy-secret": PROXY,
-        [CONTROL_HEADERS.timestamp]: timestamp,
-        [CONTROL_HEADERS.nonce]: nonce,
-        [CONTROL_HEADERS.signature]: signature
-      }
-    }
-  };
-}
-const send = (base, { path, init }) => fetch(base + path, init);
 
 // ── Signature format ─────────────────────────────────────────────────────
 
@@ -440,6 +370,8 @@ test("with a KEK: the key is wrapped, survives rotation, and a failed or removin
     db.exec("CREATE TRIGGER broken BEFORE UPDATE ON console_control_keys BEGIN SELECT RAISE(ABORT, 'disk'); END");
     assert.throws(() => register(db, GUILD_A, newKey()), /disk/);
     db.exec("DROP TRIGGER broken");
+    register(db, GUILD_B, key);
+    unregister(db, GUILD_B);
     db.close();
     db = createDatabase(dbPath);
     assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key), "the old wrapped key is back after a failed write");
@@ -450,8 +382,10 @@ test("with a KEK: the key is wrapped, survives rotation, and a failed or removin
     setEnv({ ACP_KEK_FILE: rotated.newKekPath, ACP_KEK_VERSION: String(rotated.toVersion) });
     db = createDatabase(dbPath);
     assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key));
+    assert.deepEqual(getConsoleTombstone(db, GUILD_B).key, parseControlKey(key), "a tombstone's key survives rotation too");
     register(db, GUILD_A, undefined, { adapterToken: "other" });
-    assert.equal(wrapped(db), 0);
+    register(db, GUILD_B, undefined);
+    assert.equal(db.prepare("SELECT count(*) FROM secret_keys WHERE table_name <> 'guilds'").pluck().get(), 0);
     db.close();
   } finally {
     setEnv(saved);
@@ -481,15 +415,6 @@ test("an idempotency key replays its result, conflicts on a different request an
 
 // ── Registration and capabilities over HTTP ──────────────────────────────
 
-const lookupImpl = async () => [{ address: "203.0.113.10", family: 4 }];
-const discordFetch = async (url) => ({ ok: true, json: async () => (String(url).includes("/guilds") ? [{ id: GUILD_A, name: "G", owner: true }] : { id: "999999999999999999" }) });
-
-function withSetupServer(fn) {
-  return withDir((dir) => {
-    const dbPath = join(dir, "acp.db");
-    return withServer(createSetupServer({ dbPath, discordClientId: "c", baseUrl: "http://localhost", fetchImpl: discordFetch, lookupImpl }), (base) => fn(base, dbPath));
-  });
-}
 const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-mentat-proxy-secret": PROXY }, body: JSON.stringify(body) });
 
 test("capabilities lists only what exists and says how to get a key", () => withSetupServer(async (base) => {
@@ -498,7 +423,7 @@ test("capabilities lists only what exists and says how to get a key", () => with
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("cache-control"), "no-store");
   const control = { available: true, signature: "v1", keyDelivery: "registration", withoutKey: "register_again" };
-  assert.deepEqual(await res.json(), { contract: 1, features: ["control.v1"], control });
+  assert.deepEqual(await res.json(), { contract: 1, features: ["control.v1", "registration.read"], control });
   setEnv({ ACP_SECRETS_KEY: undefined });
   assert.deepEqual(await (await get()).json(), { contract: 1, features: [], control: { ...control, available: false } });
   assert.equal((await get({})).status, 403);
@@ -662,6 +587,19 @@ for (const version of [9, 10, 11]) {
   }));
 }
 
+test("a database that has the other console control tables gains the tombstone table and keeps its keys", () => withDir((dir) => {
+  const dbPath = join(dir, "acp.db");
+  const key = newKey();
+  let db = createDatabase(dbPath);
+  register(db, GUILD_A, key);
+  db.exec("DROP TABLE console_registration_tombstones");
+  db.close();
+  db = createDatabase(dbPath);
+  assert.ok(tableNames(db).includes("console_registration_tombstones"));
+  assert.deepEqual(getConsoleControlKey(db, GUILD_A), parseControlKey(key));
+  db.close();
+}));
+
 test("rollback returns a v9 database to its exact previous shape, keeps guild rows and leaves a usable backup", () => withDir(async (dir) => {
   const dbPath = join(dir, "acp.db");
   makeV9(dbPath);
@@ -676,11 +614,13 @@ test("rollback returns a v9 database to its exact previous shape, keeps guild ro
   const wrap = db.prepare("INSERT INTO secret_keys (table_name, row_key, column_name, wrapped_dek, key_version) VALUES (?, ?, ?, 'w', 1)");
   wrap.run("guilds", GUILD_A, "adapter_token");
   wrap.run("console_control_keys", GUILD_A, "control_key");
+  wrap.run("console_registration_tombstones", GUILD_A, "control_key");
+  saveConsoleTombstone(db, { guildId: GUILD_A, result: {} });
   const migrated = shape(db);
   db.close();
 
   const dry = await runRollback(dbPath, { dryRun: true });
-  assert.deepEqual(dry, { dryRun: true, rows: { console_control_keys: 1, console_control_nonces: 0, console_idempotency_results: 0 }, backupPath: null });
+  assert.deepEqual(dry, { dryRun: true, rows: { console_control_keys: 1, console_control_nonces: 0, console_idempotency_results: 0, console_registration_tombstones: 1 }, backupPath: null });
   db = new Database(dbPath);
   assert.deepEqual(shape(db), migrated, "a dry run changes nothing");
   db.close();

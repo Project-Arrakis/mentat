@@ -4,8 +4,10 @@
 // token: the console mints it, delivers it once inside a registration, and
 // afterwards only ever sends signatures made with it. A console registered
 // before this existed has no key and must register once more.
-import { consumeConsoleControlNonce, getConsoleControlKey, getConsoleControlRegistration } from "./database.js";
-import { CONTROL_HEADERS, parseControlKey, signControlRequest } from "./consoleControlSignature.js";
+import {
+  consumeConsoleControlNonce, getConsoleControlKey, getConsoleControlRegistration, getConsoleRegistration, getConsoleTombstone
+} from "./database.js";
+import { CONTROL_HEADERS, consoleUrlHash, parseControlKey, signControlRequest } from "./consoleControlSignature.js";
 import { requireProxySecretFailClosed } from "./proxyAuth.js";
 import { constantTimeStringsEqual, isEncryptionConfigured } from "./secretsCrypto.js";
 import { logError, logInfo } from "./logger.js";
@@ -56,7 +58,7 @@ export function consoleCapabilities() {
   const available = controlKeyStorageAvailable();
   return {
     contract: 1,
-    features: available ? ["control.v1"] : [],
+    features: available ? ["control.v1", "registration.read"] : [],
     control: {
       available,
       signature: "v1",
@@ -109,23 +111,43 @@ function createWindowCounter(max, now) {
   return { check, hit };
 }
 
-// Returns the middleware chain for a route with a :guildId parameter. On
-// success req.consoleControl is { guildId, registration }. A handler must act on
-// that guild only, ignore any guild id in the body, and after any await compare
-// `registration` again (see getConsoleControlRegistration()). A suspended guild
-// (the bot was removed) still authenticates, so its console can unregister; a
-// handler that needs the guild to be active must check that itself.
+export function controlError(res, status, code, message) {
+  return res.status(status).json({ error: { code, message } });
+}
+export function controlUnavailable(res) {
+  return controlError(res, 503, "unavailable", "Console control is unavailable right now.");
+}
+
+// Whether `hash` is the consoleUrlHash() of the URL the guild is, or before its
+// unregister was, registered with. `control` is req.consoleControl. Every signed
+// route checks this and answers a difference with 409 console_mismatch.
+export function consoleUrlMatches(db, { guildId, unregistered }, hash) {
+  if (unregistered) return hash === unregistered.consoleUrlHash;
+  const registration = getConsoleRegistration(db, guildId);
+  return registration !== undefined && hash === consoleUrlHash(registration.console_url);
+}
+
+// Create it once per server, so every signed route shares the same limits. The
+// result is called once per route with a :guildId parameter and returns that
+// route's middleware chain. On success req.consoleControl is
+// { guildId, registration }. A handler must act on that guild only, ignore any
+// guild id in the body, check the console URL (consoleUrlMatches()), and after
+// any await compare `registration` again (see getConsoleControlRegistration()).
+// A suspended guild (the bot was removed) still authenticates, so its console
+// can unregister; a handler that needs the guild to be active must check that
+// itself.
 //
-// Create it once per server, so every signed route shares the same limits.
+// allowUnregistered also lets the key of an unregistered guild through, until
+// its tombstone expires or a console registers the guild again. Then
+// `registration` is undefined and `unregistered` holds the tombstone without the
+// key. Such a request may only be told about the past unregister.
 export function createConsoleControlAuth(db, { now = Date.now } = {}) {
   const failureLimit = createWindowCounter(FAILURES_MAX_PER_WINDOW, now);
   const guildLimit = createWindowCounter(GUILD_MAX_PER_WINDOW, now);
 
-  const fail = (res, status, code, message) => res.status(status).json({ error: { code, message } });
-  const unavailable = (res) => fail(res, 503, "unavailable", "Console control is unavailable right now.");
   const limited = (res, seconds) => {
     res.set("Retry-After", String(seconds));
-    return fail(res, 429, "rate_limited", "Too many requests.");
+    return controlError(res, 429, "rate_limited", "Too many requests.");
   };
   // The caller always gets the same answer; the reason goes to the log only.
   // Only failures are counted here: a limit that also refused correct
@@ -134,11 +156,12 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
     const wait = failureLimit.hit("all");
     if (wait) return limited(res, wait);
     logInfo("console_control.rejected", { reason, guildId });
-    return fail(res, 401, "unauthorized", "Unauthorized.");
+    return controlError(res, 401, "unauthorized", "Unauthorized.");
   };
 
-  function verify(req, res, next) {
-    if (!controlKeyStorageAvailable()) return unavailable(res);
+  const verify = (allowUnregistered) => (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    if (!controlKeyStorageAvailable()) return controlUnavailable(res);
 
     const guildId = String(req.params.guildId);
     const timestamp = req.get(CONTROL_HEADERS.timestamp) || "";
@@ -150,8 +173,10 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
     }
 
     let registration;
+    let unregistered;
     try {
-      const key = getConsoleControlKey(db, guildId);
+      let key = getConsoleControlKey(db, guildId);
+      if (!key && allowUnregistered) ({ key, ...unregistered } = getConsoleTombstone(db, guildId, now()) || {});
       const expected = signControlRequest(key || NO_KEY, {
         method: req.method, path: req.originalUrl, guildId, timestamp, nonce, body: req.rawBody
       });
@@ -168,12 +193,12 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
       registration = getConsoleControlRegistration(db, guildId);
     } catch (err) {
       if (!failureLimit.hit("all")) logError("console_control.verify_failed", err, { guildId });
-      return unavailable(res);
+      return controlUnavailable(res);
     }
 
-    req.consoleControl = { guildId, registration };
+    req.consoleControl = registration ? { guildId, registration } : { guildId, unregistered };
     next();
-  }
+  };
 
-  return [requireProxySecretFailClosed(), verify];
+  return ({ allowUnregistered = false } = {}) => [requireProxySecretFailClosed(), verify(allowUnregistered)];
 }

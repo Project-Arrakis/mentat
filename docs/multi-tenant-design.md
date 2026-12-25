@@ -291,8 +291,9 @@ work under this phase should be planned.
 
 ## Console control requests
 
-Requests a console makes about its own registration (mentat#519). Unregister,
-the registration read and roles v2 will use this; no signed route exists yet.
+Requests a console makes about its own registration (mentat#519). The
+[registration read](#registration-read) is the first signed route; unregister
+and roles v2 will follow.
 
 **Control key.** The console mints 32 random bytes and sends them once, as
 unpadded base64url, in the `controlKey` field of its registration
@@ -341,7 +342,7 @@ request other than GET, always send a body, `{}` if there is nothing to say.
 Anything else gets 401.
 
 The signed string is these lines joined with `\n`: `v1`, method in upper case, path as
-Mentat receives it (with the query string, if any; avoid one), guild id, timestamp, nonce, lower-case hex SHA-256 of the
+Mentat receives it (with the query string, if any), guild id, timestamp, nonce, lower-case hex SHA-256 of the
 body bytes. `test/fixtures/console-control-v1.json` holds test vectors for both
 implementations.
 
@@ -350,9 +351,59 @@ implementations.
 | Status | Meaning |
 |---|---|
 | 400, 413, 415 `invalid_request` | The body is not valid JSON, is over 100 kB, or has an unknown charset or encoding |
+| 400 `invalid_request` | `consoleUrlHash` is missing, malformed or repeated |
 | 401 `unauthorized` | Unknown guild, guild without a key, bad signature, stale timestamp or used nonce. Always the same answer |
 | 403 | The proxy secret is missing, wrong or not configured |
+| 409 `console_mismatch` | The server was registered with another console URL |
 | 429 `rate_limited` | More than 10 correctly signed requests a minute for the guild, or, for requests that fail authentication, more than 300 a minute in total. `Retry-After` is set |
-| 503 `unavailable` | The encryption key or the database cannot be used |
+| 503 `unavailable` | The encryption key, the server's stored control key or the database cannot be used. Checked before the signature |
 
 A retry needs a new nonce, also after 429.
+
+### Registration read
+
+`GET /api/consoles/:guildId/registration?consoleUrlHash=...` (mentat#523) tells a
+console what this service holds for its server. Capabilities lists it as
+`registration.read`.
+
+`consoleUrlHash` is required: the lower-case hex SHA-256 of the console URL,
+exactly as sent with the registration. It is a hash so that the URL does not
+stand readable in request logs along the way. It is not a secret: someone who has
+such a log can still test guesses against it. Any other parameter, and any body,
+is ignored: only the server in the path counts.
+
+```json
+{ "status": "active", "keyMatches": true, "roleMappingHash": "e1b8...", "updatedAt": "2027-01-15T08:00:01.000Z" }
+```
+
+| Field | Meaning |
+|---|---|
+| `status` | `active`; `suspended` when the bot was removed from the server; `unregistered` |
+| `keyMatches` | The control key that signed this request belongs to the server's current registration. `false` only with `unregistered`. A key the service does not know gets 401 |
+| `roleMappingHash` | See below. `null` with `unregistered` |
+| `updatedAt` | When the registration or its status last changed, in UTC. A role change does not move it. With `unregistered`, the time of the unregister |
+
+`keyMatches` says nothing about the adapter token, because the control key is
+separate from it. A console that changed its token without registering again
+still reads `active` and `true`, although the bot can no longer reach it.
+
+**After an unregister** the same key and URL read `unregistered` for 30 days,
+and can do nothing else. The stored row is deleted at the next start or signed
+request once it has expired. After 30 days, or as soon as any console registers the
+server again, the key gets 401. Only `unregistered` proves the unregister: a wrong
+clock, for example, gives the same 401.
+
+**Role mapping hash.** Lower-case hex SHA-256 of this JSON as UTF-8, without
+whitespace and with the keys in this order:
+
+```
+{"adminRoleIds":[...],"moderatorRoleIds":[...],"playerRoleIds":[...]}
+```
+
+Each list holds the role ids as strings, without duplicates, sorted as text and
+not as numbers (`"1000000000000000003"` comes before `"900000000000000001"`). An
+empty tier is `[]`. Ids are ASCII digits. Mentat's own `owner` rows, which a
+console cannot set, are left out.
+
+`test/fixtures/console-control-v1.json` holds test vectors for both hashes
+(`consoleUrlVectors`, `roleMappingVectors`).
