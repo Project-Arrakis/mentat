@@ -526,8 +526,9 @@ reads from the database for every command: a save counts from the next command o
 - **The last request handled wins.** Send one at a time. A request that got no
   answer may still arrive as long as its timestamp is valid, and would then undo a
   later one. After such a request, compare the hash with the registration read once
-  more when it can no longer be accepted, 240 seconds after it was sent, and send
-  the mapping again if it differs.
+  more when it can no longer be accepted, 240 seconds after it was sent if the
+  console's clock is right within 120 seconds, and send the mapping again if it
+  differs.
 - **A registration keeps the stored mapping**, also when another console takes the
   server over; only an unregister removes it. Send the mapping after every
   registration.

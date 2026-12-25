@@ -13,6 +13,8 @@ Fourth step toward unregister and role sync from the console, after #520, #524 a
   with the same hash.
 - `cacheStale` is about the bot's list of Discord roles. The mapping itself is read
   from the database for every command and needs no refresh.
+- The @everyone role is accepted for players only. The `POST` still accepts it for
+  every tier.
 - No table or stored format changes; `SCHEMA_VERSION` stays 9.
 - Operator action: none for the bot. The public proxy must forward `PUT` on this
   path before a console can use it.
