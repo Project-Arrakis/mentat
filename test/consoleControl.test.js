@@ -558,7 +558,7 @@ test("a declined or missed confirmation does not make the bot leave a guild that
         await resolveConfirmation(client, db, "c", { requestingUserId: "o", action: "deny" });
       } else {
         t.mock.timers.enable({ apis: ["setTimeout"] });
-        await notifyOwnerOfPendingConfirmation(client, db, { confirmationId: "c", guildId: GUILD_A, guildName: "G", consoleUrl: "https://console.test", ownerId: "o" });
+        await notifyOwnerOfPendingConfirmation(client, { db, confirmationId: "c", guildId: GUILD_A, guildName: "G", consoleUrl: "https://console.test", ownerId: "o" });
         t.mock.timers.tick(14 * 60 * 1000 + 59000);
         t.mock.timers.reset();
         await new Promise((resolve) => setImmediate(resolve));

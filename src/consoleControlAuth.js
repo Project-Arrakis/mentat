@@ -4,7 +4,7 @@
 // token: the console mints it, delivers it once inside a registration, and
 // afterwards only ever sends signatures made with it. A console registered
 // before this existed has no key and must register once more.
-import { getConsoleControlKey, consumeConsoleControlNonce } from "./database.js";
+import { consumeConsoleControlNonce, getConsoleControlKey, getConsoleControlRegistration } from "./database.js";
 import { CONTROL_HEADERS, parseControlKey, signControlRequest } from "./consoleControlSignature.js";
 import { requireProxySecretFailClosed } from "./proxyAuth.js";
 import { constantTimeStringsEqual, isEncryptionConfigured } from "./secretsCrypto.js";
@@ -13,7 +13,7 @@ import { logError, logInfo } from "./logger.js";
 const MAX_CLOCK_SKEW_SECONDS = 120;
 const RATE_WINDOW_MS = 60 * 1000;
 const GUILD_MAX_PER_WINDOW = 10;
-const GLOBAL_MAX_PER_WINDOW = 300;
+const FAILURES_MAX_PER_WINDOW = 300;
 
 const GUILD_ID_PATTERN = /^\d{17,20}$/;
 const TIMESTAMP_PATTERN = /^\d{1,12}$/;
@@ -26,11 +26,15 @@ const NO_KEY = Buffer.alloc(32);
 
 // A control key is only ever stored encrypted. A missing, unreadable or
 // malformed encryption key means the feature is unavailable.
+let encryptionErrorLogged = false; // once, not on every request
 export function controlKeyStorageAvailable() {
   try {
-    return isEncryptionConfigured();
+    const available = isEncryptionConfigured();
+    encryptionErrorLogged = false;
+    return available;
   } catch (err) {
-    logError("console_control.encryption_key_unusable", err);
+    if (!encryptionErrorLogged) logError("console_control.encryption_key_unusable", err);
+    encryptionErrorLogged = true;
     return false;
   }
 }
@@ -69,9 +73,12 @@ export function captureConsoleBody(req, _res, bytes) {
   if (req.originalUrl.startsWith("/api/consoles/")) req.rawBody = bytes;
 }
 
-function hasUnreadBody(req) {
+// True unless there is no body or it was read as plain JSON. Content-Type and
+// Content-Encoding are not signed, so no other form is accepted: a changed
+// header must not give a signed body another meaning.
+function hasUnsupportedBody(req) {
   const declared = req.headers["transfer-encoding"] !== undefined || Number(req.headers["content-length"] || 0) > 0;
-  return declared && req.rawBody === undefined;
+  return declared && (req.rawBody === undefined || req.headers["content-encoding"] !== undefined);
 }
 
 function createWindowCounter(max, now) {
@@ -94,12 +101,15 @@ function createWindowCounter(max, now) {
 }
 
 // Returns the middleware chain for a route with a :guildId parameter. On
-// success req.consoleControl.guildId is the authenticated guild; a handler must
-// act on that guild only and ignore any guild id in the body.
+// success req.consoleControl is { guildId, registration }. A handler must act on
+// that guild only, ignore any guild id in the body, and after any await compare
+// `registration` again (see getConsoleControlRegistration()). A suspended guild
+// (the bot was removed) still authenticates, so its console can unregister; a
+// handler that needs the guild to be active must check that itself.
 //
 // Create it once per server, so every signed route shares the same limits.
 export function createConsoleControlAuth(db, { now = Date.now } = {}) {
-  const globalLimit = createWindowCounter(GLOBAL_MAX_PER_WINDOW, now);
+  const failureLimit = createWindowCounter(FAILURES_MAX_PER_WINDOW, now);
   const guildLimit = createWindowCounter(GUILD_MAX_PER_WINDOW, now);
 
   const fail = (res, status, code, message) => res.status(status).json({ error: { code, message } });
@@ -109,16 +119,16 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
     return fail(res, 429, "rate_limited", "Too many requests.");
   };
   // The caller always gets the same answer; the reason goes to the log only.
+  // Only failures are counted here: a limit that also refused correct
+  // signatures would let anyone lock every console out.
   const unauthorized = (res, reason, guildId) => {
+    const wait = failureLimit("all");
+    if (wait) return limited(res, wait);
     logInfo("console_control.rejected", { reason, guildId });
     return fail(res, 401, "unauthorized", "Unauthorized.");
   };
 
   function verify(req, res, next) {
-    // No guild in this bucket: it bounds unauthenticated work and cannot be
-    // aimed at one guild.
-    const globalWait = globalLimit("all");
-    if (globalWait) return limited(res, globalWait);
     if (!controlKeyStorageAvailable()) return unavailable(res);
 
     const guildId = String(req.params.guildId);
@@ -126,10 +136,11 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
     const nonce = req.get(CONTROL_HEADERS.nonce) || "";
     const signature = req.get(CONTROL_HEADERS.signature) || "";
     if (!GUILD_ID_PATTERN.test(guildId)) return unauthorized(res, "malformed");
-    if (!TIMESTAMP_PATTERN.test(timestamp) || !NONCE_PATTERN.test(nonce) || !SIGNATURE_PATTERN.test(signature) || hasUnreadBody(req)) {
+    if (!TIMESTAMP_PATTERN.test(timestamp) || !NONCE_PATTERN.test(nonce) || !SIGNATURE_PATTERN.test(signature) || hasUnsupportedBody(req)) {
       return unauthorized(res, "malformed", guildId);
     }
 
+    let registration;
     try {
       const key = getConsoleControlKey(db, guildId);
       const expected = signControlRequest(key || NO_KEY, {
@@ -140,6 +151,7 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
       if (!matches) return unauthorized(res, "bad_signature", guildId);
       if (Math.abs(now() / 1000 - Number(timestamp)) > MAX_CLOCK_SKEW_SECONDS) return unauthorized(res, "stale", guildId);
       if (!consumeConsoleControlNonce(db, { guildId, nonce, nowMs: now() })) return unauthorized(res, "replay", guildId);
+      registration = getConsoleControlRegistration(db, guildId);
     } catch (err) {
       logError("console_control.verify_failed", err, { guildId });
       return unavailable(res);
@@ -150,7 +162,7 @@ export function createConsoleControlAuth(db, { now = Date.now } = {}) {
     const guildWait = guildLimit(guildId);
     if (guildWait) return limited(res, guildWait);
 
-    req.consoleControl = { guildId };
+    req.consoleControl = { guildId, registration };
     next();
   }
 

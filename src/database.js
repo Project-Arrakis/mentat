@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { createHash } from "node:crypto";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { encryptWithDEK, decryptWithDEK, activeKeyVersion, constantTimeStringsEqual, isEncryptionConfigured } from "./secretsCrypto.js";
@@ -280,6 +281,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_service_applications_pending
 CREATE TABLE IF NOT EXISTS console_control_keys (
   guild_id TEXT PRIMARY KEY REFERENCES guilds(guild_id) ON DELETE CASCADE,
   control_key TEXT NOT NULL CHECK (control_key LIKE 'enc:%'),
+  -- The registration the key came with (registrationRef()). A key whose guild
+  -- row has since changed is ignored: older code, run after a rollback, can
+  -- register another console without knowing about this table.
+  registration_ref TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -665,17 +670,19 @@ export function getGuild(db, guildId) {
   return { ...row, adapter_token: decryptColumn(db, "guilds", guildId, "adapter_token", row.adapter_token) };
 }
 
-// controlKey (mentat#519): a registration replaces the guild's control key, and
-// one that brings none REMOVES it. Otherwise a console that used to be connected
-// could keep signing for a guild that has since been pointed somewhere else.
-// keepControlKey is for updates that are not a registration (a status change).
+// controlKey (mentat#519): a registration that brings a control key replaces the
+// guild's stored one. One that brings none keeps it only if the console URL and
+// adapter token are unchanged (a status change, the setup form sent again) and
+// otherwise removes it, so a console that is no longer connected cannot sign.
 export function upsertGuild(db, registration) {
   // One transaction: a failed write leaves the previous registration and its
   // wrapped keys readable.
   db.transaction(() => writeGuild(db, registration))();
 }
 
-function writeGuild(db, { guildId, guildName, consoleUrl, adapterToken, status = "pending", controlKey, keepControlKey = false }) {
+function writeGuild(db, { guildId, guildName, consoleUrl, adapterToken, status = "pending", controlKey }) {
+  // Read before anything is overwritten.
+  const keptKey = controlKey === undefined ? controlKeyOfSameConsole(db, guildId, consoleUrl, adapterToken) : controlKey;
   const encryptedToken = encryptColumn(db, "guilds", guildId, "adapter_token", adapterToken);
   // Compare against the raw stored row, not the decrypting getGuild(), so
   // an UPDATE vs INSERT decision never depends on successfully decrypting
@@ -704,13 +711,41 @@ function writeGuild(db, { guildId, guildName, consoleUrl, adapterToken, status =
     `).run(guildId);
   }
 
-  if (!keepControlKey) replaceConsoleControlKey(db, guildId, controlKey);
+  replaceConsoleControlKey(db, guildId, keptKey);
 }
 
 // ── Console control requests (mentat#519) ───────────────────────────────
 const CONTROL_KEY_TABLE = "console_control_keys";
 const CONTROL_NONCE_TTL_MS = 10 * 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+// Changes with every write of the guild's URL or token, because encrypting the
+// same token twice gives different ciphertext. Undefined for an unknown guild.
+function registrationRef(db, guildId) {
+  const row = db.prepare("SELECT console_url, adapter_token FROM guilds WHERE guild_id = ?").get(guildId);
+  return row && createHash("sha256").update(JSON.stringify([row.console_url, row.adapter_token])).digest("hex");
+}
+
+// The base64url control key to carry over, or undefined. Anything unreadable
+// counts as a different console, so a registration can always overwrite it.
+function controlKeyOfSameConsole(db, guildId, consoleUrl, adapterToken) {
+  try {
+    const key = getConsoleControlKey(db, guildId);
+    const guild = key && getGuild(db, guildId);
+    const same = guild && guild.console_url === consoleUrl && constantTimeStringsEqual(guild.adapter_token, adapterToken);
+    return same ? key.toString("base64url") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Identifies the registration a signed request was verified against. A handler
+// that awaits anything must compare it again inside the transaction that makes
+// its change, or it could act on a console registered in the meantime.
+export function getConsoleControlRegistration(db, guildId) {
+  const row = db.prepare("SELECT registration_ref FROM console_control_keys WHERE guild_id = ?").get(guildId);
+  return row && row.registration_ref === registrationRef(db, guildId) ? row.registration_ref : undefined;
+}
 
 function replaceConsoleControlKey(db, guildId, controlKey) {
   if (controlKey === undefined) {
@@ -721,32 +756,41 @@ function replaceConsoleControlKey(db, guildId, controlKey) {
   if (!parseControlKey(controlKey)) throw new Error("Refusing to store a malformed console control key.");
   if (!isEncryptionConfigured()) throw new Error("Refusing to store a console control key without encryption at rest.");
   db.prepare(`
-    INSERT INTO console_control_keys (guild_id, control_key) VALUES (?, ?)
-    ON CONFLICT (guild_id) DO UPDATE SET control_key = excluded.control_key, created_at = datetime('now')
-  `).run(guildId, encryptColumn(db, CONTROL_KEY_TABLE, guildId, "control_key", controlKey));
+    INSERT INTO console_control_keys (guild_id, control_key, registration_ref) VALUES (?, ?, ?)
+    ON CONFLICT (guild_id) DO UPDATE SET
+      control_key = excluded.control_key, registration_ref = excluded.registration_ref, created_at = datetime('now')
+  `).run(guildId, encryptColumn(db, CONTROL_KEY_TABLE, guildId, "control_key", controlKey), registrationRef(db, guildId));
 }
 
-// Decrypted keys, kept per connection and valid only while the stored
-// ciphertext is unchanged. Without this every request, signed or not, would
-// decrypt and add a secret_access_log row.
+// Decrypted keys (or the decryption error), kept per connection and valid only
+// while the stored ciphertext is unchanged. Without this every request, signed
+// or not, would decrypt and add a secret_access_log row.
 const controlKeyCaches = new WeakMap();
 
-// Returns the guild's 32 key bytes, or undefined if it has none. Throws when a
+// Returns the guild's 32 key bytes, or undefined if it has none that belongs to
+// its current registration. Throws when a
 // stored key cannot be decrypted; the caller must fail closed.
 export function getConsoleControlKey(db, guildId) {
   if (!controlKeyCaches.has(db)) controlKeyCaches.set(db, new Map());
   const cache = controlKeyCaches.get(db);
-  const row = db.prepare("SELECT control_key FROM console_control_keys WHERE guild_id = ?").get(guildId);
-  if (!row) {
+  const row = db.prepare("SELECT control_key, registration_ref FROM console_control_keys WHERE guild_id = ?").get(guildId);
+  if (!row || row.registration_ref !== registrationRef(db, guildId)) {
     cache.delete(guildId);
     return undefined;
   }
-  const cached = cache.get(guildId);
-  if (cached?.stored === row.control_key) return cached.key;
-  const key = parseControlKey(decryptColumn(db, CONTROL_KEY_TABLE, guildId, "control_key", row.control_key));
-  if (!key) throw new Error("The stored console control key is not valid.");
-  cache.set(guildId, { stored: row.control_key, key });
-  return key;
+  let entry = cache.get(guildId);
+  if (entry?.stored !== row.control_key) {
+    entry = { stored: row.control_key };
+    try {
+      entry.key = parseControlKey(decryptColumn(db, CONTROL_KEY_TABLE, guildId, "control_key", row.control_key));
+      if (!entry.key) throw new Error("The stored console control key is not valid.");
+    } catch (error) {
+      entry.error = error;
+    }
+    cache.set(guildId, entry);
+  }
+  if (entry.error) throw entry.error;
+  return entry.key;
 }
 
 // Records a nonce. Returns false if this guild has already used it.
@@ -769,8 +813,9 @@ export function getConsoleIdempotentResult(db, { guildId, idempotencyKey, operat
   return { statusCode: row.status_code, body: JSON.parse(row.response_json) };
 }
 
-// Call inside the transaction that makes the change. Throws if the key already
-// has a result, which rolls that change back.
+// Look up, change and save in ONE synchronous transaction, with outside effects
+// (such as leaving a guild) after it; then two requests with the same key cannot
+// both run. Throws if the key already has a result, which rolls the change back.
 export function saveConsoleIdempotentResult(db, { guildId, idempotencyKey, operation, requestHash, statusCode, body, nowMs = Date.now() }) {
   db.prepare("DELETE FROM console_idempotency_results WHERE expires_at_ms <= ?").run(nowMs);
   db.prepare(`

@@ -9,7 +9,6 @@ export async function handleGuildDelete(bot, guild, db) {
     guildName: guild.name,
     consoleUrl: existing.console_url,
     adapterToken: existing.adapter_token,
-    status: "suspended",
-    keepControlKey: true // still the same console: it must be able to unregister later
+    status: "suspended"
   });
 }

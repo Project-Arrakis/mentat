@@ -24,6 +24,7 @@
 
 import { chmodSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import Database from "better-sqlite3";
 
 const TABLES = ["console_control_keys", "console_control_nonces", "console_idempotency_results"];
@@ -55,10 +56,15 @@ export async function runRollback(dbPath, { dryRun = false } = {}) {
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  const i = args.indexOf("--db");
-  const dbPath = i >= 0 && args[i + 1] ? args[i + 1] : process.env.ACP_DB_PATH || "data/acp.db";
-  const result = await runRollback(dbPath, { dryRun: args.includes("--dry-run") });
+  let options;
+  try {
+    // Strict: a mistyped --dry-run must not run the real thing.
+    options = parseArgs({ options: { db: { type: "string" }, "dry-run": { type: "boolean", default: false } } }).values;
+  } catch (err) {
+    throw new Error(`${err.message}\nUsage: node scripts/rollback-console-control.js [--db path/to/acp.db] [--dry-run]`);
+  }
+  const dbPath = options.db || process.env.ACP_DB_PATH || "data/acp.db";
+  const result = await runRollback(dbPath, { dryRun: options["dry-run"] });
 
   const found = Object.entries(result.rows).map(([table, count]) => `${table} (${count} rows)`).join(", ");
   if (!found) console.log(`[rollback-console-control] ${dbPath} has none of the tables. Nothing to do.`);

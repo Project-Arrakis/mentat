@@ -201,7 +201,7 @@ export function createSetupServer(config) {
   app.use(requireProxySecret({ exemptPaths: ["/api/alerts/relay", "/api/status/relay", "/health", "/api/consoles/register", "/api/consoles/auto-invite/callback"], renderError: errorPage }));
 
   app.use(express.json({ verify: captureConsoleBody }));
-  app.use(express.urlencoded({ extended: true, verify: captureConsoleBody }));
+  app.use(express.urlencoded({ extended: true }));
   // L3 audit finding (2026-09-08): mentat-link#127's public/js/sand.js is
   // provably static forever (no templated data, per its own header
   // comment), but was being served with no cache lifetime at all -- every
@@ -950,6 +950,7 @@ export function createSetupServer(config) {
       // browser is waiting on).
       if (result.ok && config.discordClient) {
         notifyOwnerOfPendingConfirmation(config.discordClient, {
+          db,
           confirmationId: result.confirmationId,
           guildId: result.guildId,
           guildName: result.guildName,
@@ -1312,6 +1313,12 @@ export function createSetupServer(config) {
         return res.status(429).json({ error: "rate_limited" });
       }
       return res.status(400).json({ error: "consoleUrl and adapterToken are required" });
+    }
+    // Console requests about one guild (mentat#519): no stack trace to the
+    // caller and no piece of the body in the log. These fail before any
+    // signature check, so the answer is the same for every guild.
+    if (isBodyParsingFailure && /^\/api\/consoles\/\d+\//.test(req.path)) {
+      return res.status(err.status).json({ error: { code: "invalid_request", message: "The request body could not be read." } });
     }
     return next(err);
   });
