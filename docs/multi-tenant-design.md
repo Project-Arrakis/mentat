@@ -462,12 +462,14 @@ Any other field is ignored: only the server in the path counts.
   `unregister_in_progress`. Try again with the same key.
 - **A registration that is under way** when the unregister arrives is refused, so it
   cannot undo it. One that is started afterwards works as always, and ends the old
-  key. If that happens while the bot is still leaving, or right after `failed`, the bot can still leave and the
-  server reads `suspended` until it is invited again.
+  key. If that happens while the bot is still leaving, or right after `failed`,
+  the bot can still leave. The server then reads `suspended` until the bot is
+  invited and the server registered again.
 - An auto-invite does not know its server yet, so one that this console started
   for another server with the same token is dropped too, and has to be started again.
 - The signature does not cover `Idempotency-Key`. Changed on the way, it can only
   lead to an answer described here, for the same server and the same request.
 - Bot commands, buttons and Steam links that are under way fail with an error. They
-  are not sent to the host's own console.
+  are not sent to the host's own console, except the atlas of the one server the
+  host set up a console API key for.
 - To check the outcome, use the [registration read](#registration-read).
