@@ -1,0 +1,18 @@
+name: Claude review
+
+# Claude reviews each pull request and posts one comment. Advisory. The work is in the org's reusable workflow.
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  claude-review:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: Project-Arrakis/.github/.github/workflows/reusable-claude-review.yml@91a9b3a007538a4d794c7e0728abeddcfd6e6c95 # Project-Arrakis/.github#18, merge commit
+    secrets:
+      claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
